@@ -215,7 +215,7 @@ uncore/ahbapbbridge.sv
 uncore/clint_apb.sv
 uncore/gpio_apb.sv
 uncore/plic_apb.sv
-uncore/ram_ahb.sv
+
 uncore/rom_ahb.sv
 uncore/spi_apb.sv
 uncore/spi_controller.sv

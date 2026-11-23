@@ -1,0 +1,51 @@
+diff --git a/src/cache/cache.sv b/src/cache/cache.sv
+index 1e6603687..2453dd27d 100644
+--- a/src/cache/cache.sv
++++ b/src/cache/cache.sv
+@@ -98,6 +98,16 @@ module cache import cvw::*; #(parameter cvw_t P,
+   logic [$clog2(LINELEN/8) - $clog2(MUXINTERVAL/8) - 1:0] WordOffsetAddr;
+   genvar                         index;
+ 
++  // SRAM RMW Stall Propagation Signals
++  logic [NUMWAYS-1:0]            WayStall;
++  logic                          SramStall;
++  logic                          FsmCacheStall;
++  logic                          CombinedStall;
++
++  assign SramStall     = |WayStall;
++  assign CombinedStall = Stall | SramStall;
++  assign CacheStall    = FsmCacheStall | SramStall;
++
+   /////////////////////////////////////////////////////////////////////////////////////////////
+   // Read Path
+   /////////////////////////////////////////////////////////////////////////////////////////////
+@@ -113,7 +123,7 @@ module cache import cvw::*; #(parameter cvw_t P,
+   mux3 #(SETLEN) AdrSelMuxTag(NextSet[SETTOP-1:OFFSETLEN], PAdr[SETTOP-1:OFFSETLEN], FlushAdr,
+     AdrSelMuxSelTag, CacheSetTag);
+ 
+-  assign AdrSelMuxSelLRU = {FlushCache, ((SelAdrTag | SelHPTW | Stall) & ~((READ_ONLY_CACHE == 1) & FlushStage))};
++  assign AdrSelMuxSelLRU = {FlushCache, ((SelAdrTag | SelHPTW | CombinedStall) & ~((READ_ONLY_CACHE == 1) & FlushStage))};
+   mux3 #(SETLEN) AdrSelMuxLRU(NextSet[SETTOP-1:OFFSETLEN], PAdr[SETTOP-1:OFFSETLEN], FlushAdr,
+     AdrSelMuxSelLRU, CacheSetLRU);
+ 
+@@ -121,7 +131,8 @@ module cache import cvw::*; #(parameter cvw_t P,
+   cacheway #(P, PA_BITS, NUMSETS, LINELEN, TAGLEN, OFFSETLEN, SETLEN, READ_ONLY_CACHE) CacheWays[NUMWAYS-1:0](
+     .clk, .reset, .CacheEn, .CacheSetData, .CacheSetTag, .PAdr, .LineWriteData, .LineByteMask, .SelVictim,
+     .SetValid, .ClearValid, .SetDirty, .ClearDirty, .VictimWay,
+-    .FlushWay, .FlushCache, .ReadDataLineWay, .HitWay, .ValidWay, .DirtyWay, .HitDirtyWay, .TagWay, .FlushStage, .InvalidateCache);
++    .FlushWay, .FlushCache, .ReadDataLineWay, .HitWay, .ValidWay, .DirtyWay, .HitDirtyWay, .TagWay, .FlushStage, .InvalidateCache,
++    .WayStall);
+ 
+   // Select victim way for associative caches
+   if (NUMWAYS > 1) begin : vict
+@@ -222,8 +233,8 @@ module cache import cvw::*; #(parameter cvw_t P,
+   /////////////////////////////////////////////////////////////////////////////////////////////
+ 
+   cachefsm #(READ_ONLY_CACHE) cachefsm(.clk, .reset, .CacheBusRW, .CacheBusAck,
+-    .FlushStage, .CacheRW, .Stall,
+-    .Hit, .LineDirty, .HitLineDirty, .CacheStall, .CacheCommitted,
++    .FlushStage, .CacheRW, .Stall(CombinedStall),
++    .Hit, .LineDirty, .HitLineDirty, .CacheStall(FsmCacheStall), .CacheCommitted,
+     .CacheMiss, .CacheAccess, .SelAdrData, .SelAdrTag, .SelVictim,
+     .ClearDirty, .SetDirty, .SetValid, .ClearValid, .SelWriteback,
+     .FlushAdrCntEn, .FlushWayCntEn, .FlushCntRst,

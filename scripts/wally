@@ -50,8 +50,11 @@ declare -A FILES=(
   ["uncore.patch"]="src/uncore/uncore.sv"
   ["wallypipelinedsoc.patch"]="src/wally/wallypipelinedsoc.sv"
   ["ram1p1rwbe.patch"]="src/generic/mem/ram1p1rwbe.sv"
+  ["ram1p1rwe.patch"]="src/generic/mem/ram1p1rwe.sv"
   ["rom1p1r.patch"]="src/generic/mem/rom1p1r.sv"
   ["spi_apb.patch"]="src/uncore/spi_apb.sv"
+  ["cache.patch"]="src/cache/cache.sv"
+  ["cacheway.patch"]="src/cache/cacheway.sv"
   ["cacheLRU.patch"]="src/cache/cacheLRU.sv"
 )
 

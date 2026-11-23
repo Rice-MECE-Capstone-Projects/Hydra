@@ -31,30 +31,7 @@ read_physical -lefs [concat $cell_lef_list $sram_lef_list]
 
 # Read RTL and elaborate
 read_hdl -language sv -f rtl_list.f
-#elaborate wallypipelinedsoc
-elaborate hydra_top
-
-# # Fetch all instances directly from the module object
-# set module_name "*ram*p1rw*e*"
-# set module_instances [get_db [get_db modules $module_name] .instances]
-
-# # Iterate through each instance and print its assigned parameters
-# foreach inst $module_instances {
-
-#     # Print instance and the module that it's an instance of
-#     puts "Instance: [get_db $inst .name]"
-#     set inst_module [get_db [lindex $module_instances 0] .module]
-#     puts "  Module: [get_db $inst_module .name]"
-    
-#     # Get all module params and print them (there may or may not be parameters)
-#     set module_params [get_db $inst_module .hdl_parameters]
-#     foreach param $module_params {
-#         set p_name  [lindex $param 0]
-#         set p_value [lindex $param 1]
-#         puts "  Parameter: $p_name = $p_value"
-#     }
-    
-# }
+elaborate wallypipelinedsoc
 
 # Init design
 init_design

@@ -1,5 +1,5 @@
 diff --git a/src/generic/mem/ram1p1rwbe.sv b/src/generic/mem/ram1p1rwbe.sv
-index 500524042..9f45ad571 100644
+index 500524042..0944632ac 100644
 --- a/src/generic/mem/ram1p1rwbe.sv
 +++ b/src/generic/mem/ram1p1rwbe.sv
 @@ -5,6 +5,7 @@
@@ -10,7 +10,91 @@ index 500524042..9f45ad571 100644
  //
  // Purpose: Storage and read/write access to data cache data, tag valid, dirty, and replacement.
  //          Basic sram with 1 read write port.
-@@ -101,7 +102,7 @@ module ram1p1rwbe import cvw::*; #(parameter USE_SRAM=0, DEPTH=64, WIDTH=44, PRE
+@@ -36,52 +37,53 @@
+ 
+ module ram1p1rwbe import cvw::*; #(parameter USE_SRAM=0, DEPTH=64, WIDTH=44, PRELOAD_ENABLED=0) (
+   input logic                     clk,
++  input logic                     reset,
+   input logic                     ce,
+   input logic [$clog2(DEPTH)-1:0] addr,
+   input logic [WIDTH-1:0]         din,
+   input logic                     we,
+   input logic [(WIDTH-1)/8:0]     bwe,
+-  output logic [WIDTH-1:0]        dout
++  output logic [WIDTH-1:0]        dout,
++  output logic                    stall
+ );
+ 
+   ///////////////////////////////////////////////////////////////////////////////
+   // TRUE SRAM macro
+   ///////////////////////////////////////////////////////////////////////////////
+-  if ((USE_SRAM == 1) & (WIDTH == 128) & (DEPTH == 64)) begin // Cache data subarray
+-    genvar index;
+-    // 64 x 128-bit SRAM
+-    logic [WIDTH-1:0] BitWriteMask;
+-    for (index=0; index < WIDTH; index++)
+-      assign BitWriteMask[index] = bwe[index/8];
+-    ram1p1rwbe_64x128 sram1A (.CLK(clk), .CEB(~ce), .WEB(~we),
+-      .A(addr), .D(din),
+-      .BWEB(~BitWriteMask), .Q(dout));
+-
+-  end else if ((USE_SRAM == 1) & (WIDTH == 44)  & (DEPTH == 64)) begin // RV64 cache tag
+-    genvar index;
+-    // 64 x 44-bit SRAM
+-    logic [WIDTH-1:0] BitWriteMask;
+-    for (index=0; index < WIDTH; index++)
+-      assign BitWriteMask[index] = bwe[index/8];
+-    ram1p1rwbe_64x44 sram1B (.CLK(clk), .CEB(~ce), .WEB(~we),
+-      .A(addr), .D(din),
+-      .BWEB(~BitWriteMask), .Q(dout));
+-
+-  end else if ((USE_SRAM == 1) & (WIDTH == 22)  & (DEPTH == 64)) begin // RV32 cache tag
+-    genvar index;
+-    // 64 x 22-bit SRAM
+-    logic [WIDTH-1:0] BitWriteMask;
+-    for (index=0; index < WIDTH; index++)
+-      assign BitWriteMask[index] = bwe[index/8];
+-    ram1p1rwbe_64x22 sram1B (.CLK(clk), .CEB(~ce), .WEB(~we),
+-      .A(addr), .D(din),
+-      .BWEB(~BitWriteMask), .Q(dout));
++  if (USE_SRAM == 1) begin : sram
++    // Pad WIDTH to a full byte boundary so bwe[(WIDTH-1)/8:0] matches byte_enable[(PADDED_WIDTH/8)-1:0]
++    localparam int PADDED_WIDTH = (((WIDTH - 1) / 8) + 1) * 8;
++
++    logic [PADDED_WIDTH-1:0] din_padded;
++    logic [PADDED_WIDTH-1:0] dout_padded;
++
++    assign din_padded = PADDED_WIDTH'(din);
++    assign dout       = dout_padded[WIDTH-1:0];
++
++    sram_auto_wrapper #(
++      .TOTAL_DEPTH       (DEPTH),
++      .TOTAL_WIDTH       (PADDED_WIDTH),
++      .BYTE_WRITE_ENABLE (1)
++    ) sram_wrapper (
++      .clk         (clk),
++      .rst_n       (~reset),
++      .address     (addr),
++      .write_data  (din_padded),
++      .byte_enable (bwe),
++      .bank_en     (ce),
++      .read_en     (ce & ~we),
++      .write_en    (ce & we),
++      .dataout     (dout_padded),
++      .stall       (stall)
++    );
+ 
+     ///////////////////////////////////////////////////////////////////////////////
+     // READ first SRAM model
+     ///////////////////////////////////////////////////////////////////////////////
+   end else begin : ram
++
+     bit [WIDTH-1:0] RAM[DEPTH-1:0];
++    assign stall = 1'b0;
+ 
+     // if (PRELOAD_ENABLED) begin
+     //   initial begin
+@@ -101,7 +103,7 @@ module ram1p1rwbe import cvw::*; #(parameter USE_SRAM=0, DEPTH=64, WIDTH=44, PRE
              string       WALLY_DIR = getenvval("WALLY");
              $readmemh({WALLY_DIR,"/fpga/src/data.mem"}, RAM, 0);  // load boot RAM for FPGA
            `else

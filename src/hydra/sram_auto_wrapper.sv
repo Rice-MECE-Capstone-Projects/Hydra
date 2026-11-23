@@ -103,21 +103,25 @@ endmodule
 
 // ============================================================================
 // Top Module: sram_auto_wrapper
-// Description: Fully parameterized wrapper supporting arbitrary depth/width.
-//              Automatically selects optimal macro dimensions and instantiates
-//              a 2D grid of hard macros.
+// Description: Fully parameterized wrapper supporting arbitrary depth/width,
+//              optional byte-write capability, 1-entry store buffer,
+//              read forwarding, and pipeline stall logic.
 // ============================================================================
 module sram_auto_wrapper #(
-  parameter int TOTAL_DEPTH = 8192,
-  parameter int TOTAL_WIDTH = 32
+  parameter int TOTAL_DEPTH       = 8192,
+  parameter int TOTAL_WIDTH       = 32,
+  parameter bit BYTE_WRITE_ENABLE = 1
 )(
   input  logic                            clk,
+  input  logic                            rst_n,       // Active-low reset for buffer state
   input  logic [$clog2(TOTAL_DEPTH)-1:0]  address,
   input  logic [TOTAL_WIDTH-1:0]          write_data,
+  input  logic [(TOTAL_WIDTH/8)-1:0]      byte_enable, // 1 bit per byte
   input  logic                            bank_en,
   input  logic                            read_en,
   input  logic                            write_en,
-  output logic [TOTAL_WIDTH-1:0]          dataout
+  output logic [TOTAL_WIDTH-1:0]          dataout,
+  output logic                            stall        // High when CPU must hold pipeline
 );
 
   // --------------------------------------------------------------------------
@@ -156,65 +160,172 @@ module sram_auto_wrapper #(
   // Grid and Address Parameter Math
   // --------------------------------------------------------------------------
   localparam int MACRO_DEPTH     = select_macro_depth(TOTAL_DEPTH);
-  localparam int MACRO_WIDTH     = select_macro_width(TOTAL_WIDTH);
+  // Lock macro width to 16 bits when byte writes are enabled
+  localparam int MACRO_WIDTH     = BYTE_WRITE_ENABLE ? 16 : select_macro_width(TOTAL_WIDTH);
 
   localparam int NUM_DEPTH_BANKS = (TOTAL_DEPTH + MACRO_DEPTH - 1) / MACRO_DEPTH;
   localparam int NUM_WIDTH_BANKS = (TOTAL_WIDTH + MACRO_WIDTH - 1) / MACRO_WIDTH;
+  localparam int ALLOCATED_WIDTH = NUM_WIDTH_BANKS * MACRO_WIDTH;
 
-  localparam int MACRO_ADDR_W   = $clog2(MACRO_DEPTH);
-  localparam int BANK_ADDR_W    = (NUM_DEPTH_BANKS > 1) ? $clog2(NUM_DEPTH_BANKS) : 1;
+  localparam int MACRO_ADDR_W    = $clog2(MACRO_DEPTH);
+  localparam int BANK_ADDR_W     = (NUM_DEPTH_BANKS > 1) ? $clog2(NUM_DEPTH_BANKS) : 1;
 
-  // Internal Signals
-  logic [NUM_DEPTH_BANKS-1:0] bank_sel;
+  // Pad write_data and byte_enable to full macro-column boundaries so all
+  // column part-selects stay strictly within vector bounds.
+  logic [ALLOCATED_WIDTH-1:0]   padded_write_data;
+  logic [2*NUM_WIDTH_BANKS-1:0] padded_byte_enable;
+  assign padded_write_data  = ALLOCATED_WIDTH'(write_data);
+  assign padded_byte_enable = (2*NUM_WIDTH_BANKS)'(byte_enable);  
+
+  // --------------------------------------------------------------------------
+  // Internal Signals & Registers
+  // --------------------------------------------------------------------------
+  logic [NUM_DEPTH_BANKS-1:0] depth_bank_sel;
   logic [BANK_ADDR_W-1:0]     bank_addr;
   logic [BANK_ADDR_W-1:0]     bank_addr_q;
+  logic [$clog2(TOTAL_DEPTH)-1:0] addr_q;
   logic [MACRO_ADDR_W-1:0]    local_addr;
+  logic [BANK_ADDR_W-1:0]     buf_bank_addr;
 
-  logic [MACRO_WIDTH-1:0] macro_wd   [0:NUM_DEPTH_BANKS-1][0:NUM_WIDTH_BANKS-1];
-  logic [MACRO_WIDTH-1:0] macro_dout [0:NUM_DEPTH_BANKS-1][0:NUM_WIDTH_BANKS-1];
+  // Store Buffer Registers (for RMW operations)
+  logic                            buf_valid;
+  logic [$clog2(TOTAL_DEPTH)-1:0]  buf_addr;
+  logic [ALLOCATED_WIDTH-1:0]      buf_data;
+  logic [2*NUM_WIDTH_BANKS-1:0]    buf_mask;
 
-  // Address Partitioning
-  assign local_addr = address[MACRO_ADDR_W-1:0];
+  // Macro I/O Grids
+  logic [MACRO_WIDTH-1:0] macro_wd      [0:NUM_DEPTH_BANKS-1][0:NUM_WIDTH_BANKS-1];
+  logic [MACRO_WIDTH-1:0] macro_dout    [0:NUM_DEPTH_BANKS-1][0:NUM_WIDTH_BANKS-1];
+  logic                   macro_read_en [0:NUM_DEPTH_BANKS-1][0:NUM_WIDTH_BANKS-1];
+  logic                   macro_write_en[0:NUM_DEPTH_BANKS-1][0:NUM_WIDTH_BANKS-1];
+
+  logic [ALLOCATED_WIDTH-1:0] raw_sram_dout;
+  logic [ALLOCATED_WIDTH-1:0] forwarded_dout;
+
+  // --------------------------------------------------------------------------
+  // Address Slicing
+  // --------------------------------------------------------------------------
+  assign local_addr = MACRO_ADDR_W'(address);
 
   generate
     if (NUM_DEPTH_BANKS > 1) begin : gen_bank_split
-      assign bank_addr = address[MACRO_ADDR_W + $clog2(NUM_DEPTH_BANKS) - 1 : MACRO_ADDR_W];
+      assign bank_addr = address[MACRO_ADDR_W + BANK_ADDR_W - 1 : MACRO_ADDR_W];
+      assign buf_bank_addr = buf_addr[MACRO_ADDR_W + BANK_ADDR_W - 1 : MACRO_ADDR_W];
     end else begin : gen_single_bank
       assign bank_addr = 1'b0;
+      assign buf_bank_addr = 1'b0;  
     end
   endgenerate
 
-  // Bank Decoder
+  // --------------------------------------------------------------------------
+  // Partial Byte Detection & RMW Control Logic
+  // --------------------------------------------------------------------------
+  logic req_is_partial_write;
+
+  always_comb begin
+    req_is_partial_write = 1'b0;
+    if (BYTE_WRITE_ENABLE && bank_en && write_en) begin
+      for (int w = 0; w < NUM_WIDTH_BANKS; w++) begin
+        // Check if any 16-bit macro receives partial byte mask (2'b01 or 2'b10)
+        logic [1:0] col_mask = padded_byte_enable[2*w +: 2];
+        if (col_mask == 2'b01 || col_mask == 2'b10) begin
+          req_is_partial_write = 1'b1;
+        end
+      end
+    end
+  end
+
+  // Pipeline Stall Generation:
+  // Purely register-driven stall (breaks combinational loop through CacheEn / Hazard Unit).
+  // Asserts for strictly 1 cycle whenever a partial byte-write RMW flush is in progress.
+  assign stall = BYTE_WRITE_ENABLE && buf_valid;
+
+  // Store Buffer State Register
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      buf_valid <= 1'b0;
+      buf_addr  <= '0;
+      buf_data  <= '0;
+      buf_mask  <= '0;
+    end else begin
+      if (buf_valid) begin
+        // Buffer flushed on the second cycle of RMW
+        buf_valid <= 1'b0;
+      end else if (req_is_partial_write && !stall) begin
+        // Capture new partial write request
+        buf_valid <= 1'b1;
+        buf_addr  <= address;
+        buf_data  <= padded_write_data;
+        buf_mask  <= padded_byte_enable;
+      end
+    end
+  end
+
+  // Address and Bank Register for Read MUX
+  always_ff @(posedge clk) begin
+    if (bank_en && read_en && !stall) begin
+      bank_addr_q <= bank_addr;
+      addr_q      <= address;
+    end
+  end
+
+  // --------------------------------------------------------------------------
+  // Bank Select & Macro Command Control
+  // --------------------------------------------------------------------------
   always_comb begin
     for (int d = 0; d < NUM_DEPTH_BANKS; d++) begin
-      if (NUM_DEPTH_BANKS > 1)
-        bank_sel[d] = bank_en && (bank_addr == d[BANK_ADDR_W-1:0]);
-      else
-        bank_sel[d] = bank_en;
+      depth_bank_sel[d] = bank_en && (bank_addr == d[BANK_ADDR_W-1:0]);
     end
   end
 
-  // Read Latency Pipeline Stage
-  always_ff @(posedge clk) begin
-    if (bank_en && read_en) begin
-      bank_addr_q <= bank_addr;
-    end
-  end
-
-  // --------------------------------------------------------------------------
-  // 2D Macro Grid Instantiation & Data Mapping
-  // --------------------------------------------------------------------------
   genvar d, w;
   generate
     for (d = 0; d < NUM_DEPTH_BANKS; d++) begin : gen_depth
       for (w = 0; w < NUM_WIDTH_BANKS; w++) begin : gen_width
 
-        // Write Data Mapping (Bit Slicing)
         always_comb begin
-          macro_wd[d][w] = '0;
-          for (int b = 0; b < MACRO_WIDTH; b++) begin
-            if ((w * MACRO_WIDTH + b) < TOTAL_WIDTH) begin
-              macro_wd[d][w][b] = write_data[w * MACRO_WIDTH + b];
+          logic [1:0] col_mask;
+          if (BYTE_WRITE_ENABLE)
+            col_mask = padded_byte_enable[2*w +: 2];
+          else
+            col_mask = 2'b11;
+
+          macro_read_en[d][w]  = 1'b0;
+          macro_write_en[d][w] = 1'b0;
+          macro_wd[d][w]       = '0;
+
+          if (buf_valid) begin
+            // ----------------------------------------------------------------
+            // RMW Cycle 2: Flush Buffer (Write Merged Byte Data to Macro)
+            // ----------------------------------------------------------------
+            if (d[BANK_ADDR_W-1:0] == buf_bank_addr) begin
+              macro_write_en[d][w] = 1'b1;
+              
+              // Merge old read word with buffered write byte
+              for (int b = 0; b < 2; b++) begin
+                if (buf_mask[2*w + b]) begin
+                  macro_wd[d][w][8*b +: 8] = buf_data[(2*w + b)*8 +: 8];
+                end else begin
+                  macro_wd[d][w][8*b +: 8] = macro_dout[d][w][8*b +: 8];
+                end
+              end
+            end
+
+          end else if (!stall && depth_bank_sel[d]) begin
+            // ----------------------------------------------------------------
+            // Normal Operation Cycle (or RMW Cycle 1 Read Target)
+            // ----------------------------------------------------------------
+            if (write_en) begin
+              if (req_is_partial_write) begin
+                // Trigger READ on Cycle 1 of RMW sequence
+                macro_read_en[d][w] = 1'b1;
+              end else if (col_mask != 2'b00) begin
+                // Full aligned 16-bit write
+                macro_write_en[d][w] = 1'b1;
+                macro_wd[d][w]       = padded_write_data[w*MACRO_WIDTH +: MACRO_WIDTH];
+              end
+            end else if (read_en) begin
+              macro_read_en[d][w] = 1'b1;
             end
           end
         end
@@ -225,11 +336,11 @@ module sram_auto_wrapper #(
           .MACRO_WIDTH(MACRO_WIDTH)
         ) u_macro (
           .clk     (clk),
-          .ADDRESS (local_addr),
+          .ADDRESS (buf_valid ? MACRO_ADDR_W'(buf_addr) : local_addr),
           .wd      (macro_wd[d][w]),
-          .banksel (bank_sel[d]),
-          .read    (read_en),
-          .write   (write_en),
+          .banksel (buf_valid ? (d[BANK_ADDR_W-1:0] == buf_bank_addr) : depth_bank_sel[d]),
+          .read    (macro_read_en[d][w]),
+          .write   (macro_write_en[d][w]),
           .dataout (macro_dout[d][w])
         );
 
@@ -237,16 +348,30 @@ module sram_auto_wrapper #(
     end
   endgenerate
 
-  // Read Output Multiplexing (combines dynamic bank select + column concat)
+  // --------------------------------------------------------------------------
+  // Read Data MUX & Store Buffer Read-Forwarding
+  // --------------------------------------------------------------------------
+  genvar col;
+  generate
+    for (col = 0; col < NUM_WIDTH_BANKS; col++) begin : gen_raw_dout
+      assign raw_sram_dout[col*MACRO_WIDTH +: MACRO_WIDTH] = macro_dout[bank_addr_q][col];
+    end
+  endgenerate
+
+  // Read Forwarding Output Mapping
   always_comb begin
-    dataout = '0;
-    for (int col = 0; col < NUM_WIDTH_BANKS; col++) begin
-      for (int b = 0; b < MACRO_WIDTH; b++) begin
-        if ((col * MACRO_WIDTH + b) < TOTAL_WIDTH) begin
-          dataout[col * MACRO_WIDTH + b] = macro_dout[bank_addr_q][col][b];
+    forwarded_dout = raw_sram_dout;
+    
+    if (BYTE_WRITE_ENABLE && buf_valid && (addr_q == buf_addr)) begin
+      // Substitute buffered bytes into read output if address matches
+      for (int b = 0; b < 2*NUM_WIDTH_BANKS; b++) begin
+        if (buf_mask[b]) begin
+          forwarded_dout[8*b +: 8] = buf_data[8*b +: 8];
         end
       end
     end
   end
+
+  assign dataout = forwarded_dout[TOTAL_WIDTH-1:0];
 
 endmodule

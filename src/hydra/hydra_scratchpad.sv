@@ -89,7 +89,7 @@ module hydra_scratchpad (
   // SRAM-adapted logic ========================================================
   if (SCRATCH_USE_SRAM) begin
 
-    sram_auto_wrapper #(.TOTAL_DEPTH(MEM_DEPTH), .TOTAL_WIDTH(DATA_WIDTH)) sram_wrapper_inst (
+    sram_auto_wrapper #(.TOTAL_DEPTH(MEM_DEPTH), .TOTAL_WIDTH(DATA_WIDTH), .BYTE_WRITE_ENABLE(0)) sram_wrapper_inst (
       .clk(clk), .address(port_addr), .write_data(SCRATCH_WDATA),
       .bank_en(1'b1), .read_en(read_serve), .write_en(SCRATCH_WE), .dataout(HRDATA));
 
