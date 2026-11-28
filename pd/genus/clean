@@ -1,3 +1,5 @@
 rm *.log*
 rm *.cmd*
 rm .rs_*.tstamp*
+rm -r .st_launch*
+rm -r .pbs_*

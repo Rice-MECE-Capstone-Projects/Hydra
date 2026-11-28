@@ -1,0 +1,13 @@
+diff --git a/src/wally/wallypipelinedcore.sv b/src/wally/wallypipelinedcore.sv
+index b27da2b20..719f3ce6c 100644
+--- a/src/wally/wallypipelinedcore.sv
++++ b/src/wally/wallypipelinedcore.sv
+@@ -27,7 +27,7 @@
+ // and limitations under the License.
+ ////////////////////////////////////////////////////////////////////////////////////////////////
+ 
+-module wallypipelinedcore import cvw::*; #(parameter cvw_t P) (
++module wallypipelinedcore import cvw::*; #(parameter cvw_t P = wally_cfg_pkg::TOP_P) (
+    input  logic                  clk, reset,
+    // Privileged
+    input  logic                  MTimerInt, MExtInt, SExtInt, MSwInt,

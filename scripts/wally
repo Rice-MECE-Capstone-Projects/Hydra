@@ -48,6 +48,7 @@ declare -A FILES=(
   ["plic_apb.patch"]="src/uncore/plic_apb.sv"
   ["pmachecker.patch"]="src/mmu/pmachecker.sv"
   ["uncore.patch"]="src/uncore/uncore.sv"
+  ["wallypipelinedcore.patch"]="src/wally/wallypipelinedcore.sv"
   ["wallypipelinedsoc.patch"]="src/wally/wallypipelinedsoc.sv"
   ["ram1p1rwbe.patch"]="src/generic/mem/ram1p1rwbe.sv"
   ["ram1p1rwe.patch"]="src/generic/mem/ram1p1rwe.sv"

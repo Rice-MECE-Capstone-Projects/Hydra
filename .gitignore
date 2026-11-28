@@ -14,12 +14,14 @@ questa.ini
 modelsim.ini
 
 # Genus
-genus.log*
-genus.cmd*
-genus_*.log
-genus_*.cmd
-.rs_*.tstamp
-fv/
+/pd/genus/genus.log*
+/pd/genus/genus.cmd*
+/pd/genus/genus_*.log
+/pd/genus/genus_*.cmd
+/pd/genus/.rs_*.tstamp
+/pd/genus/fv/
+/pd/genus/out/
+/pd/genus/rpt/
 
 # Innovus
 *.enc

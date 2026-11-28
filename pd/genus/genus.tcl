@@ -30,6 +30,10 @@ set sram_lef_list [glob -nocomplain -directory "$PDK_DIR/asap7_sram_0p0/generate
 read_physical -lefs [concat $cell_lef_list $sram_lef_list]
 
 # Read RTL and elaborate
+# elaborate hydra_top = synthesize Hydra as a standalone module
+# elaborate wallypipelinedcore = synthesize the Wally CPU core
+# elaborate wallypipelinedsoc = synthesize the Wally SoC, including the core and Hydra
+# In the future, you'll have to commit to one when you develop the constraints.sdc
 read_hdl -language sv -f rtl_list.f
 elaborate wallypipelinedsoc
 
@@ -38,6 +42,12 @@ init_design
 
 # Check constraints
 check_timing_intent
+
+# Turn off submodule ungrouping
+# Genus wants to optimize across submodule boundaries, but this extends the
+# synthesis runtime past the ~3-4 hour limit on CLEAR, and isn't necesssary to
+# achieve timing closure at 100 MHz
+set_db auto_ungroup none
 
 # Synthesize - first into generic gates, then into library gates, then optimize
 syn_generic

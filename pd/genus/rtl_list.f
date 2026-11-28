@@ -226,7 +226,6 @@ uncore/uartPC16550D.sv
 uncore/uncore.sv
 wally/wallypipelinedcore.sv
 wally/wallypipelinedsoc.sv
-
 hydra/hydra_arbiter.sv
 hydra/hydra_mmr.sv
 hydra/hydra_scratchpad.sv
