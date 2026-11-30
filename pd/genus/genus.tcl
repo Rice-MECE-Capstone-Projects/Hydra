@@ -20,7 +20,7 @@ read_mmmc ./mmmc.tcl
 # Read LEFs, using the 4x scaled versions
 # read_physical will emit a warning about duplicated sites in the cell LEFs - ignore this
 # The sites should be identical, and it's still necessary to read all files for other information
-# Note that the SRAM cell lef refers to cells with SRAM threshold voltage, not the SRAM LEFs
+# Note that the SRAM cell lef refers to cells with SRAM threshold voltage, not the SRAM macro LEFs, which are below
 set cell_lef_list [list asap7_tech_4x_201209.lef \
                         asap7sc7p5t_28_R_4x_220121a.lef \
                         asap7sc7p5t_28_L_4x_220121a.lef \
@@ -44,9 +44,9 @@ init_design
 check_timing_intent
 
 # Turn off submodule ungrouping
-# Genus wants to optimize across submodule boundaries, but this extends the
-# synthesis runtime past the ~3-4 hour limit on CLEAR, and isn't necesssary to
-# achieve timing closure at 100 MHz
+# Genus would otherwise optimize across submodule boundaries, but this extends
+# the synthesis runtime past the ~3-4 hour limit on CLEAR, and isn't necesssary
+# to achieve timing closure at 100 MHz
 set_db auto_ungroup none
 
 # Synthesize - first into generic gates, then into library gates, then optimize
@@ -54,17 +54,11 @@ syn_generic
 syn_map
 syn_opt
 
-# Use physical synthesis to get more accurate results for PnR
-#set_db physical_aware_mapping true
-#syn_generic -physical
-#syn_map -physical
-#syn_opt -physical
-
 # Write outputs for Innovus - synthesized netlist and SDC constraints
 write_hdl > ./out/top_synth.v
 write_sdc -view typical_view > ./out/top_synth.sdc
 
 # Generate reports
-report_timing > ./rpt/timing.rpt
-report_area   > ./rpt/area.rpt
-report_power  > ./rpt/power.rpt
+report_timing -max_paths 10 > ./rpt/timing.rpt
+report_area > ./rpt/area.rpt
+report_power -by_hierarchy > ./rpt/power.rpt

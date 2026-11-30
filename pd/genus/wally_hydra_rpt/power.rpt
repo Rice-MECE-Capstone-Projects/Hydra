@@ -1,0 +1,33 @@
+Power Unit: W
+Area Unit: Um^2
+PDB Frame : /stim#0/frame#0
+---------------------------------------------------------------------------------------------------------------------------
+ Cells Pct_cells     Leakage    Internal   Switching       Total Lvl Instance                                              
+---------------------------------------------------------------------------------------------------------------------------
+172293   100.00% 2.35823e-03 4.05737e-01 9.85206e-03 4.17947e-01   0 /wallypipelinedsoc                                    
+134274    77.93% 1.65017e-03 3.79926e-01 8.04177e-03 3.89618e-01   1 /wallypipelinedsoc/core                               
+ 40050    23.25% 5.47235e-04 2.90146e-01 2.19491e-03 2.92889e-01   2 /wallypipelinedsoc/core/lsu                           
+ 27723    16.09% 3.73485e-04 8.16480e-02 1.52199e-03 8.35435e-02   2 /wallypipelinedsoc/core/ifu                           
+ 36438    21.15% 3.97424e-04 4.00934e-03 2.82368e-03 7.23044e-03   2 /wallypipelinedsoc/core/fpu.fpu                       
+ 14855     8.62% 1.74132e-04 2.51672e-03 6.21904e-04 3.31276e-03   2 /wallypipelinedsoc/core/priv.priv                     
+  9970     5.79% 1.02306e-04 1.09345e-03 4.12183e-04 1.60794e-03   2 /wallypipelinedsoc/core/ieu                           
+  4942     2.87% 5.14041e-05 4.63202e-04 4.30645e-04 9.45251e-04   2 /wallypipelinedsoc/core/mdu.mdu                       
+   219     0.13% 3.04125e-06 4.31868e-05 1.83468e-05 6.45748e-05   2 /wallypipelinedsoc/core/ebu.ebu                       
+    32     0.02% 3.55149e-07 3.02867e-06 9.39199e-06 1.27758e-05   2 /wallypipelinedsoc/core/hzu                           
+ 31189    18.10% 6.31545e-04 2.44109e-02 1.32451e-03 2.63670e-02   1 /wallypipelinedsoc/genblk1.hydra                      
+   537     0.31% 5.93413e-06 1.72523e-02 2.91534e-05 1.72874e-02   2 /wallypipelinedsoc/genblk1.hydra/scratchpad           
+ 30156    17.50% 6.19558e-04 7.04473e-03 1.26106e-03 8.92535e-03   2 /wallypipelinedsoc/genblk1.hydra/u_transform          
+   354     0.21% 4.34376e-06 8.69996e-05 2.85299e-05 1.19873e-04   2 /wallypipelinedsoc/genblk1.hydra/mmr                  
+     7     0.00% 9.16288e-08 1.57943e-06 7.28649e-07 2.39971e-06   2 /wallypipelinedsoc/genblk1.hydra/arbiter              
+  6748     3.92% 7.54607e-05 1.38970e-03 4.15543e-04 1.88070e-03   1 /wallypipelinedsoc/uncoregen.uncore                   
+  2030     1.18% 2.61847e-05 5.55150e-04 1.96505e-04 7.77840e-04   2 /wallypipelinedsoc/uncoregen.uncore/gpio.gpio         
+  1899     1.10% 2.07554e-05 3.75043e-04 9.21365e-05 4.87935e-04   2 /wallypipelinedsoc/uncoregen.uncore/uartgen.uart      
+  1281     0.74% 1.34330e-05 2.40528e-04 6.25341e-05 3.16495e-04   2 /wallypipelinedsoc/uncoregen.uncore/spi.spi           
+   746     0.43% 7.76146e-06 1.25568e-04 2.95441e-05 1.62873e-04   2 /wallypipelinedsoc/uncoregen.uncore/clint.clint       
+   488     0.28% 4.22781e-06 5.99005e-05 1.73285e-05 8.14568e-05   2 /wallypipelinedsoc/uncoregen.uncore/plic.plic         
+   176     0.10% 1.64886e-06 2.67356e-05 1.01123e-05 3.84967e-05   2 /wallypipelinedsoc/uncoregen.uncore/ahbapbbridge      
+    67     0.04% 7.29537e-07 3.09122e-06 3.34733e-06 7.16809e-06   2 /wallypipelinedsoc/uncoregen.uncore/adrdecs           
+    11     0.01% 1.26402e-07 2.33984e-06 3.65477e-07 2.83172e-06   2 /wallypipelinedsoc/uncoregen.uncore/hseldelayreg      
+     4     0.00% 6.01305e-08 8.08203e-07 3.83610e-07 1.25194e-06   2 /wallypipelinedsoc/uncoregen.uncore/hselbridgedelayreg
+     3     0.00% 1.04203e-07 2.16955e-06 4.50800e-06 6.78175e-06   1 /wallypipelinedsoc/resetsync                          
+---------------------------------------------------------------------------------------------------------------------------

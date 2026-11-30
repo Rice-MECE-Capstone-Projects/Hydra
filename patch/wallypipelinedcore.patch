@@ -1,7 +1,16 @@
 diff --git a/src/wally/wallypipelinedcore.sv b/src/wally/wallypipelinedcore.sv
-index b27da2b20..719f3ce6c 100644
+index b27da2b20..029670019 100644
 --- a/src/wally/wallypipelinedcore.sv
 +++ b/src/wally/wallypipelinedcore.sv
+@@ -2,7 +2,7 @@
+ // wallypipelinedcore.sv
+ //
+ // Written: David_Harris@hmc.edu 9 January 2021
+-// Modified:
++// Modified: Matthew Nutt <mcn5@rice.edu> (HYDRA synthesis), 26 Nov 2026
+ //
+ // Purpose: Pipelined RISC-V Processor
+ //
 @@ -27,7 +27,7 @@
  // and limitations under the License.
  ////////////////////////////////////////////////////////////////////////////////////////////////

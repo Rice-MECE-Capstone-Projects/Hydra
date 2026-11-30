@@ -1,5 +1,5 @@
 diff --git a/src/wally/wallypipelinedsoc.sv b/src/wally/wallypipelinedsoc.sv
-index 51d2f6124..a3647dedc 100644
+index 51d2f6124..141aa9f9c 100644
 --- a/src/wally/wallypipelinedsoc.sv
 +++ b/src/wally/wallypipelinedsoc.sv
 @@ -2,7 +2,8 @@
@@ -8,7 +8,7 @@ index 51d2f6124..a3647dedc 100644
  // Written: David_Harris@hmc.edu 6 November 2020
 -// Modified:
 +// Modified: Giovanni Sirtori <gs86@rice.edu> (HYDRA integration), 3 May 2026
-+// Modified: Matthew Nutt <mcn5@rice.edu> (synthesis revisions), 26 Oct 2026
++// Modified: Matthew Nutt <mcn5@rice.edu> (HYDRA synthesis), 26 Nov 2026
  //
  // Purpose: System on chip including pipelined processor and uncore memories/peripherals
  //
@@ -43,34 +43,34 @@ index 51d2f6124..a3647dedc 100644
 +
 +  always_comb
 +  begin : AHB_ARBITER
-+      if (hydra_grant) begin
-+          HADDR_bus       = HADDR_hydra;
-+          HBURST_bus      = HBURST_hydra;
-+          HSIZE_bus       = HSIZE_hydra;
-+          HTRANS_bus      = HTRANS_hydra;
-+          HWDATA_bus      = HWDATA_hydra;
-+          HWSTRB_bus      = HWSTRB_hydra;
-+          HWRITE_bus      = HWRITE_hydra;
-+          HMASTLOCK_bus   = HMASTLOCK_hydra;
-+          HPROT_bus       = HPROT_hydra;
-+          hydra_HSEL      = 0;
-+      end else begin
-+          HADDR_bus       = HADDR;
-+          HBURST_bus      = HBURST;
-+          HSIZE_bus       = HSIZE;
-+          HTRANS_bus      = HTRANS;
-+          HWDATA_bus      = HWDATA;
-+          HWSTRB_bus      = HWSTRB;
-+          HWRITE_bus      = HWRITE;
-+          HMASTLOCK_bus   = HMASTLOCK;
-+          HPROT_bus       = HPROT;
-+          hydra_HSEL      = HSELHYDRA;
-+      end
++    if (hydra_grant && P.HYDRA_SUPPORTED) begin
++        HADDR_bus       = HADDR_hydra;
++        HBURST_bus      = HBURST_hydra;
++        HSIZE_bus       = HSIZE_hydra;
++        HTRANS_bus      = HTRANS_hydra;
++        HWDATA_bus      = HWDATA_hydra;
++        HWSTRB_bus      = HWSTRB_hydra;
++        HWRITE_bus      = HWRITE_hydra;
++        HMASTLOCK_bus   = HMASTLOCK_hydra;
++        HPROT_bus       = HPROT_hydra;
++        hydra_HSEL      = 0;
++    end else begin
++        HADDR_bus       = HADDR;
++        HBURST_bus      = HBURST;
++        HSIZE_bus       = HSIZE;
++        HTRANS_bus      = HTRANS;
++        HWDATA_bus      = HWDATA;
++        HWSTRB_bus      = HWSTRB;
++        HWRITE_bus      = HWRITE;
++        HMASTLOCK_bus   = HMASTLOCK;
++        HPROT_bus       = HPROT;
++        hydra_HSEL      = HSELHYDRA;
++    end
 +  end
  
    // synchronize reset to SOC clock domain
    synchronizer resetsync(.clk, .d(reset_ext), .q(reset));
-@@ -79,19 +122,59 @@ module wallypipelinedsoc import cvw::*; #(parameter cvw_t P)  (
+@@ -79,19 +122,64 @@ module wallypipelinedsoc import cvw::*; #(parameter cvw_t P)  (
    // instantiate processor and internal memories
    wallypipelinedcore #(P) core(.clk, .reset,
      .MTimerInt, .MExtInt, .SExtInt, .MSwInt, .MTIME_CLINT,
@@ -80,43 +80,48 @@ index 51d2f6124..a3647dedc 100644
     );
  
 +  // instantiate HYDRA accelerator
-+  hydra_top #(
-+    .MMR_BASE      (P.HYDRA_MMR_BASE),
-+    .MMR_RANGE     (P.HYDRA_MMR_RANGE),
-+    .SCRATCH_BASE  (P.HYDRA_SCRATCH_BASE),
-+    .SCRATCH_RANGE (P.HYDRA_SCRATCH_RANGE)
-+  ) hydra (
-+    .clk,
-+    .rst_n        (!reset),
++  if (P.HYDRA_SUPPORTED) begin
++    hydra_top #(
++      .MMR_BASE      (P.HYDRA_MMR_BASE),
++      .MMR_RANGE     (P.HYDRA_MMR_RANGE),
++      .SCRATCH_BASE  (P.HYDRA_SCRATCH_BASE),
++      .SCRATCH_RANGE (P.HYDRA_SCRATCH_RANGE)
++    ) hydra (
++      .clk,
++      .rst_n        (!reset),
 +
-+    .hydra_HSEL,                      // from cpu to hydra (scratchpad / mmr)
-+    .HADDR_s      (HADDR_bus),        // from cpu to hydra (scratchpad / mmr)
-+    .HWDATA_s     (HWDATA_bus),       // from cpu to hydra (scratchpad / mmr)
-+    .HWRITE_s     (HWRITE_bus),       // from cpu to hydra (scratchpad / mmr)
-+    .HTRANS_s     (HTRANS_bus),       // from cpu to hydra (scratchpad / mmr)
-+    .HREADY_s     (HREADY),           // from cpu to hydra (scratchpad / mmr)
-+    .HTRANS1_cpu  (HTRANS[1]),        // from cpu to hydra (arbiter)
++      .hydra_HSEL,                      // from cpu to hydra (scratchpad / mmr)
++      .HADDR_s      (HADDR_bus),        // from cpu to hydra (scratchpad / mmr)
++      .HWDATA_s     (HWDATA_bus),       // from cpu to hydra (scratchpad / mmr)
++      .HWRITE_s     (HWRITE_bus),       // from cpu to hydra (scratchpad / mmr)
++      .HTRANS_s     (HTRANS_bus),       // from cpu to hydra (scratchpad / mmr)
++      .HREADY_s     (HREADY),           // from cpu to hydra (scratchpad / mmr)
++      .HTRANS1_cpu  (HTRANS[1]),        // from cpu to hydra (arbiter)
 +
-+    .HRDATA_m     (HRDATA),           // from ram to hydra
-+    .HREADY_m     (HREADY),           // from ram to hydra
-+    .HRESP_m      (HRESP),            // from ram to hydra
++      .HRDATA_m     (HRDATA),           // from ram to hydra
++      .HREADY_m     (HREADY),           // from ram to hydra
++      .HRESP_m      (HRESP),            // from ram to hydra
 +
-+    .HRDATA_s     (HRDATAHYDRA),      // from hydra (scratchpad / mmr) to bus
-+    .HREADYOUT_s  (HREADYHYDRA),      // from hydra (scratchpad / mmr) to bus
-+    .HRESP_s      (HRESPHYDRA),       // from hydra (scratchpad / mmr) to bus
-+    .hydra_grant,                     // from hydra (arbiter) to cpu
-+    .irq_hydra    (HYDRAIntr),        // from hydra to cpu
++      .HRDATA_s     (HRDATAHYDRA),      // from hydra (scratchpad / mmr) to bus
++      .HREADYOUT_s  (HREADYHYDRA),      // from hydra (scratchpad / mmr) to bus
++      .HRESP_s      (HRESPHYDRA),       // from hydra (scratchpad / mmr) to bus
++      .hydra_grant,                     // from hydra (arbiter) to cpu
++      .irq_hydra    (HYDRAIntr),        // from hydra to cpu
 +
-+    .HADDR_m      (HADDR_hydra),      // from hydra to ram
-+    .HBURST_m     (HBURST_hydra),     // from hydra to ram
-+    .HSIZE_m      (HSIZE_hydra),      // from hydra to ram
-+    .HTRANS_m     (HTRANS_hydra),     // from hydra to ram
-+    .HWDATA_m     (HWDATA_hydra),     // from hydra to ram
-+    .HWSTRB_m     (HWSTRB_hydra),     // from hydra to ram
-+    .HWRITE_m     (HWRITE_hydra),     // from hydra to ram
-+    .HPROT_m      (HPROT_hydra),      // from hydra to ram
-+    .HMASTLOCK_m  (HMASTLOCK_hydra)   // from hydra to ram
-+  );
++      .HADDR_m      (HADDR_hydra),      // from hydra to ram
++      .HBURST_m     (HBURST_hydra),     // from hydra to ram
++      .HSIZE_m      (HSIZE_hydra),      // from hydra to ram
++      .HTRANS_m     (HTRANS_hydra),     // from hydra to ram
++      .HWDATA_m     (HWDATA_hydra),     // from hydra to ram
++      .HWSTRB_m     (HWSTRB_hydra),     // from hydra to ram
++      .HWRITE_m     (HWRITE_hydra),     // from hydra to ram
++      .HPROT_m      (HPROT_hydra),      // from hydra to ram
++      .HMASTLOCK_m  (HMASTLOCK_hydra)   // from hydra to ram
++    );
++  end else begin
++    assign hydra_grant = 0;
++    assign HYDRAIntr = 0;
++  end
 +
    // instantiate uncore if a bus interface exists
    if (P.BUS_SUPPORTED) begin : uncoregen // Hack to work around Verilator bug https://github.com/verilator/verilator/issues/4769

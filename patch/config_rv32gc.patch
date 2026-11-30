@@ -1,5 +1,5 @@
 diff --git a/config/rv32gc/config.vh b/config/rv32gc/config.vh
-index 890bc5208..59a147136 100644
+index 890bc5208..9283e8034 100644
 --- a/config/rv32gc/config.vh
 +++ b/config/rv32gc/config.vh
 @@ -3,6 +3,7 @@
@@ -10,6 +10,15 @@ index 890bc5208..59a147136 100644
  //
  // Purpose: Specify which features of Wally are enabled and set
  //          configuration parameters
+@@ -163,7 +164,7 @@ localparam logic BOOTROM_SUPPORTED = 1;
+ localparam logic [63:0] BOOTROM_BASE     = 64'h00001000;
+ localparam logic [63:0] BOOTROM_RANGE    = 64'h00000FFF;
+ localparam logic BOOTROM_PRELOAD = 1'b0;
+-localparam logic UNCORE_RAM_SUPPORTED = 1;
++localparam logic UNCORE_RAM_SUPPORTED = 0;
+ localparam logic [63:0] UNCORE_RAM_BASE  = 64'h80000000;
+ localparam logic [63:0] UNCORE_RAM_RANGE = 64'h07FFFFFF;
+ localparam logic UNCORE_RAM_PRELOAD = 1'b0;
 @@ -188,6 +189,13 @@ localparam logic [63:0] SDC_RANGE        = 64'h00000FFF;
  localparam logic SPI_SUPPORTED = 1;
  localparam logic [63:0] SPI_BASE         = 64'h10040000;

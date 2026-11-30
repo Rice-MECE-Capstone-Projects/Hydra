@@ -215,7 +215,7 @@ uncore/ahbapbbridge.sv
 uncore/clint_apb.sv
 uncore/gpio_apb.sv
 uncore/plic_apb.sv
-
+uncore/ram_ahb.sv
 uncore/rom_ahb.sv
 uncore/spi_apb.sv
 uncore/spi_controller.sv
@@ -226,6 +226,7 @@ uncore/uartPC16550D.sv
 uncore/uncore.sv
 wally/wallypipelinedcore.sv
 wally/wallypipelinedsoc.sv
+
 hydra/hydra_arbiter.sv
 hydra/hydra_mmr.sv
 hydra/hydra_scratchpad.sv
