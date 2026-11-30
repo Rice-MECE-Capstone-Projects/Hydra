@@ -22,9 +22,9 @@ place_design
 route_design
 
 # do the reports
-report_timing_summary -file report_timing.txt
-report_utilization -file report_utilization.txt
-report_power -file report_power.txt
-report_drc -file report_drc.txt
+report_timing_summary -file out/report_timing.txt
+report_utilization -file out/report_utilization.txt
+report_power -file out/report_power.txt
+report_drc -file out/report_drc.txt
 
 write_bitstream out/hydra.bit
