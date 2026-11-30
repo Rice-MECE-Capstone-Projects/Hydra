@@ -23,9 +23,7 @@ The following table shows a breakdown of PPA figures for synthesis at 100 MHz. S
 - `Hydra/pd/genus/rtl_list.f` - Lists out all SystemVerilog files used for synthesis
 - `Hydra/pd/genus/genus.tcl` - Main synthesis script
 - `Hydra/pd/genus/clean` - Removes synthesis byproducts, e.g. logfiles
-- `Hydra/pd/genus/wally_core_rpt/` - Directory containing synthesis reports for the baseline Wally CPU
-- `Hydra/pd/genus/wally_soc_rpt/` - Directory containing synthesis reports for the baseline Wally SoC
-- `Hydra/pd/genus/wally_hydra_rpt/` - Directory containing synthesis reports for the Wally SoC, with Hydra
+- `Hydra/pd/genus/wally_hydra_rpt/` - Directory containing synthesis reports for the full Wally SoC + HYDRA
 
 ## Getting Started
 
