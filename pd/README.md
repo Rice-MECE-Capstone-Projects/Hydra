@@ -6,14 +6,14 @@ The physical design workflow is built around [ASAP7, an open-source PDK that emu
 
 ## Synthesis Results
 
-The following table shows a breakdown of PPA figures for synthesis at 100 MHz. Synthesis was completed using mostly default settings in Genus.
+The following table shows a breakdown of PPA figures for synthesis at 100 MHz. Synthesis was completed using the default settings in Genus, for the most part.
 
 | Component | Power | Area |
 | --- | --- | --- |
 | Wally SoC + HYDRA | 417.94 mW | 102960 µm² |
-| &emsp;&emsp;Core CPU | 389.62 mW | 83739 µm² |
-| &emsp;&emsp;HYDRA | 26.37 mW | 17898 µm² |
-| &emsp;&emsp;Uncore | 1.88 mW | 1261 µm² |
+| -&emsp;&emsp;Core/CPU | 389.62 mW | 83739 µm² |
+| -&emsp;&emsp;HYDRA | 26.37 mW | 17898 µm² |
+| -&emsp;&emsp;Uncore | 1.88 mW | 1261 µm² |
 
 ## Directory Overview
 
@@ -37,7 +37,7 @@ To get started with the workflow, first clone the repository onto Rice's CLEAR s
 
 While the work here is technically sufficient to proceed into layout with Innovus, additional development of the synthesis flow is highly recommended first. The most glaring issue is the lack of a well-defined `constraints.sdc` file; the current version only defines a basic clock, and defaults all ports to the same delay and load. In reality, these parameters should be set according to each port's function, most notably those relating to the main AHB interface and its specific requirements.
 
-Another area of work is with regards to power optimization. Currently, no effort is made to reduce power consumption, beyond that which is enabled by default in Genus. If future development wishes to pursue a low-power solution, i.e. tailoring the project for an embedded environment, there is ample room for adjustments in RTL and Genus scripts to improve the power consumption of the system.
+Another area in need of attention is verification of the RTL modifications made in this branch. Many small adjustments were made to the existing RTL, but the implementation of ASAP7's SRAM macros (in `Hydra/src/hydra/sram_auto_wrapper.sv`) is the most extensive, yet its correctness has not been verified. Again, effort towards verification is highly recommended before proceeding further with the workflow.
 
 An important note during development: Educational licenses for physical design tools (e.g. Genus, Innovus) often place limits on minimum feature size. To get around this constraint, the ASAP7 PDK includes 4x-scaled versions of its cells. These cells only differ in size, being scaled up by a factor of 4 in both width and height (i.e. 16x the area); the performance of the cells is the same regardless of scaling. The synthesis results at the top of this README accounts for this scaling factor.
 
