@@ -1,0 +1,3 @@
+#!/bin/bash
+mkdir -p out
+vivado -mode batch -source tcl/wally_synth.tcl 
