@@ -77,6 +77,8 @@ software baseline). It is implementation-technology agnostic: it synthesizes
 with standard-cell DFFs when no SRAM macro is available, and can be
 retargeted to any PDK by substituting the scratchpad primitive.
 
+See the `Hydra/pd/README.md` file in the `pd` branch for details on the physical implementation for Wally + HYDRA.
+
 ---
 
 ## Repository structure
