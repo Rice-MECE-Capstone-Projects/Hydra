@@ -44,18 +44,24 @@ module hydra_arbiter (
 
     logic next_hydra_grant;     // give one extra cycle to write last beat
 
+    // Grant is registered twice (next_hydra_grant, then hydra_grant), so a change in requests
+    // reaches the bus one cycle later; this keeps HYDRA's last beat on the bus before it yields
     always_ff @(posedge clk) 
     begin
         if (!rst_n) begin
             hydra_grant         <= 0;
             next_hydra_grant    <= 0;
         end else begin
+            // Pipeline the grant decision by one cycle
             hydra_grant <= next_hydra_grant;
 
+            // No request from HYDRA: give the bus back to the CPU
             if (!hydra_HBUSREQ)
                 next_hydra_grant <= 0;
+            // Burst boundary: the only point where HYDRA can lose the grant; the CPU wins if it is asking
             else if (hydra_currBeat == NUM_BEATS-1)
                 next_hydra_grant <= !cpu_HBUSREQ;
+            // Mid-burst: take the bus when the CPU is idle, and never drop it until the burst ends
             else
                 next_hydra_grant <= !cpu_HBUSREQ ? 1 : next_hydra_grant;
         end

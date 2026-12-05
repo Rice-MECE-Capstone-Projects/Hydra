@@ -52,10 +52,12 @@
 //       can cause write-back fluctuations that distort the measured speedup.
 //       Instead, sweep BENCH_BLOCKS using the provided Makefile.
 #define MAX_BLOCKS       64 // default
+// Buffer capacity in words, the poison fill value, and the seed of the input pattern
 #define MAX_LEN          (NUM_ELEMS * MAX_BLOCKS)
 #define POISON           0xDEADBEEFu
 #define SEED             0x1234ABCDu
 
+// Sweep range, in 128-word blocks: one data point per block count in [MIN_BLOCKS, BENCH_BLOCKS]
 #ifndef MIN_BLOCKS
     #define MIN_BLOCKS 1
 #endif
@@ -71,12 +73,14 @@
 #define WICD 1 // default
 #define WIWD 2
 
+// Cache regime for the timed runs, picked at compile time (-DSTATE=..., Makefile S=)
 #ifndef STATE
     #define STATE WICD
 #endif
 #if (STATE != CICD) && (STATE != WICD) && (STATE != WIWD)
     #error "STATE must be in list {CICD, WICD, WIWD}"
 #endif
+// Printable names, indexed by STATE
 static const char *const STATE_NAME[] = { "CICD", "WICD", "WIWD" };
 
 // Line-aligned buffers in cacheable main RAM
@@ -84,6 +88,7 @@ static uint32_t src_buf[MAX_LEN] __attribute__((aligned(CACHE_LINE_BYTES)));
 static uint32_t dst_sw [MAX_LEN] __attribute__((aligned(CACHE_LINE_BYTES)));
 
 // -------------------------Buffer preparation (never timed)-------------------------
+// Pseudo-random source pattern (32-bit LCG), regenerated before every run
 static void init_src(uint32_t len) {
     uint32_t x = SEED;
     for (uint32_t i = 0; i < len; i++) {
@@ -91,6 +96,7 @@ static void init_src(uint32_t len) {
         src_buf[i] = x;
     }
 }
+// Fill both output buffers with POISON first, so stale data from an earlier run cannot pass
 static void poison_dst_sw(uint32_t len) {
     for (uint32_t i = 0; i < len; i++)
         dst_sw[i] = POISON;
@@ -125,7 +131,7 @@ uint32_t hydra_modeB(uint32_t src, uint32_t dst, uint32_t len, perf_t *out) {
     perf_t   t0, t1;
 
     // 1. Program memory addresses and transfer size    
-    t0 = perf_begin();
+    t0 = perf_begin(); // start of the timed window
     HYDRA_MMR->SRC  = src;
     HYDRA_MMR->DST  = dst;
     HYDRA_MMR->LEN  = len;
@@ -154,6 +160,8 @@ void modeB_software(const uint32_t *restrict src, uint32_t *restrict dst,
     perf_t t0, t1;
 
     t0 = perf_begin();
+    // For each 8x16 block: output row r is input column r, so the writes are sequential
+    // and the reads stride by BLOCK_COLS words
     for (uint32_t base = 0; base < len; base += NUM_ELEMS)
         for (uint32_t r = 0; r < BLOCK_COLS; r++)
             for (uint32_t c = 0; c < BLOCK_ROWS; c++)
@@ -172,6 +180,8 @@ void measure_overhead(perf_t *out) {
 }
 
 // -------------------------Non-Timed kernels: Verification-------------------------
+// Expected value of output word out_idx: element (r, c) of the transposed 16x8 block
+// is element (c, r) of the source block
 static inline uint32_t golden_b(uint32_t out_idx) {
     uint32_t blk   = out_idx / NUM_ELEMS;
     uint32_t local = out_idx % NUM_ELEMS;
@@ -187,6 +197,7 @@ static uint32_t verify(const volatile uint32_t *dst, uint32_t len) {
             return (i + 1);
     return 0;
 }
+// Print the failing index with its (row, column) in the transposed block, 1-based
 static void report_mismatch(const char *who, const volatile uint32_t *dst, uint32_t idx) {
     uint32_t local = idx % NUM_ELEMS;
     printf("[FAIL] %s mismatch at index %" PRIu32 " (%" PRIu32 ", %" PRIu32 "): "
@@ -197,6 +208,7 @@ static void report_mismatch(const char *who, const volatile uint32_t *dst, uint3
 
 // -------------------------One data point-------------------------
 static uint32_t run_point(uint32_t len) {
+    // RAM buffers are below 4 GiB on rv32, so the pointer fits the 32-bit SRC register
     uint32_t src_addr = (uint32_t)src_buf;
     perf_t  hw, sw, discard;
     uint32_t bad;
@@ -216,8 +228,8 @@ static uint32_t run_point(uint32_t len) {
     // 1. Timed HYDRA run, then verify its scratchpad output
     init_src(len);
     poison_scratch(len);
-    cache_mgmt(len);
-    if (hydra_modeB(src_addr, HYDRA_SCRATCH_BASE, len, &hw)) {
+    cache_mgmt(len);  // set the cache regime last, just before the timed call
+    if (hydra_modeB(src_addr, HYDRA_SCRATCH_BASE, len, &hw)) {  // nonzero = HYDRA set STATUS.ERROR
         printf("[FAIL] HYDRA reported ERROR (len=%" PRIu32 ")\n\r", len);
         return 1;
     }
@@ -225,12 +237,13 @@ static uint32_t run_point(uint32_t len) {
         report_mismatch("HYDRA", HYDRA_SCRATCH, bad - 1);
         return 1;
     }
+    // HYDRA's output matched the golden model
     printf("HYDRA TRANSFER SUCCESSFUL\n\r");
 
     // 2. Timed software run, then verify its RAM output
     init_src(len);
     poison_dst_sw(len);
-    cache_mgmt(len);
+    cache_mgmt(len);  // same regime for the software run
     modeB_software(src_buf, dst_sw, len, &sw);
     if ((bad = verify(dst_sw, len))) {
         report_mismatch("SOFTWARE", dst_sw, bad - 1);
@@ -238,6 +251,8 @@ static uint32_t run_point(uint32_t len) {
     }
 
     // 3. Report after both measurements are captured
+    // Fixed-point ratios (no %f in this printf): speedup = SW/HYDRA cycles, bus efficiency =
+    // words moved per HYDRA cycle against the AHB's 1 word/cycle peak
     uint64_t speedup_x100 = (sw.cycles * 100 + hw.cycles / 2) / hw.cycles;
     uint64_t eff_x100     = ((uint64_t)len * 10000 + hw.cycles / 2) / hw.cycles; // compare with 1 word/cycle
     printf("len = %" PRIu32 ": HYDRA = %" PRIu64 " cyc, %" PRIu64 " instr | SW = %" PRIu64 " cyc %" PRIu64 " instr \r",
@@ -254,6 +269,7 @@ static uint32_t run_point(uint32_t len) {
 int main(void) {
     perf_t ovh;
 
+    // Measure the cost of a perf_begin()/perf_end() pair; it is reported, not subtracted
     measure_overhead(&ovh); // warm-up call
     measure_overhead(&ovh); // measured call
 
@@ -261,6 +277,7 @@ int main(void) {
             STATE_NAME[STATE], MIN_BLOCKS, BENCH_BLOCKS);
     printf("\t\t\t\t\t\t\t counter overhead: %" PRIu64 " cyc, %" PRIu64 " inst\n\r", ovh.cycles, ovh.instret);
 
+    // One data point per block count; stop at the first failure
     for (uint32_t b = MIN_BLOCKS; b <= BENCH_BLOCKS; b++)
         if (run_point(NUM_ELEMS * b)) return 1;
 

@@ -8,7 +8,7 @@ Upon benchmarking, you want to:
 
   | Regime | I$ | D$ | Operations |
   |---|---|---|---|
-  | CICD | cold | cold | `fence.i`, then `cbo.flush` on `src` and `dst` 
+  | CICD | cold | cold | `fence.i`, then `cbo.flush` on `src` and `dst` |
   | WICD (headline) | warm | cold | `cbo.flush` on `src` and `dst` |
   | WIWD | warm | warm | `cbo.clean` on `src` and `dst` |
 
@@ -34,6 +34,16 @@ Upon benchmarking, you want to:
 - **Control architectural state per data point.** Each length gets its own warm-up and explicit cache flush, so in-binary sweeps reproduce one-boot-per-point results (spot-checked at L = 128, 2048, 8192 with separate builds).
 
 # Results
+Each benchmark has its own folder with a `hydra.c`, a Makefile, and analysis scripts; all share `hydra.h` (MMR map, performance counters, cache control):
+
+| Folder | Workload | Analysis |
+|---|---|---|
+| `modeB/` | Mode B 8×16 block transposition vs. a software transpose | `dcache_sim.py` (D$ model for the software baseline) |
+| `modeE/` | Mode E 1D signed max-pooling | — |
+| `modeE_decim/` | Mode E as a decimate-by-R boxcar filter, with SNR | `summarize.py` |
+| `modeE_pool2d/` | Mode E 2D pooling on the pooling layers of a trained LeNet-5 | `lenet/train_export.py`, `plot_lenet.py` |
+| (top level) | Memory traffic of all Mode E benchmarks | `summarize_mem.py` |
+
 ## MODE B
 Unless stated otherwise, all results come from Wally `rv32gc` in Questa running a Mode B (corner-turning) transfer. Software is compiled with `-O3 -funroll-loops`, buffers are sized with `MAX_BLOCKS = 64`, and counters are read with `mcycle`/`minstret`. Counter-read overhead is 10 cycles / 8 instructions and is **not** subtracted.
 
@@ -91,6 +101,52 @@ Each dirty writeback costs about 18 cycles, the same as a 64 B line fill. The wr
 | –O3 | 2.26× | 4.41× |
 
 The software baseline was built at `-O1`, `-O2`, `-O3`, and `-O3 -funroll-loops`. HYDRA's driver and cycle counts do not change with the optimization level. Better software code lowers the speedup, with a small step from `-O1` to `-O2` and a larger one from `-O2` to `-O3`, but the kernel is memory-bound (≥ 2 instructions per element: one load and one store), so code quality can only reduce its cost by a limited amount. `-O3` and `-O3 -funroll-loops` are indistinguishable (≤ 0.01×) at every length, because the only loops left to unroll at `-O3` carry little overhead. The headline numbers use `-O3 -funroll-loops`.
+
+## MODE C
+No Wally benchmark yet; Mode C is covered by the standalone testbench in `sim/testbench/`.
+
+## MODE E: 1D max-pooling (`modeE/`)
+
+Signed max over consecutive windows of P words, on a pseudo-random input (about half the words negative). The window is set at build time on both sides with `P=` (`-DPOOL_SIZE` in C, `+define+HYDRA_POOL_SIZE` in the RTL). WICD, `-O3 -funroll-loops`.
+
+| Input words | P = 4 | P = 8 | P = 16 |
+|---|---|---|---|
+| 128 | 2.95× | 3.01× | 2.77× |
+| 1,024 | 3.53× | 3.69× | 3.38× |
+| 8,192 | **3.78×** | — | — |
+
+- **HYDRA cost.** About L + 46 cycles at every window size (8,238 cycles for 8,192 words), so it streams one word per cycle after the fixed offload cost, and the CPU retires a constant 21 instructions.
+- **Software cost.** About 3.5–3.9 cycles per input word; the window size changes only the loop shape, so the speedup barely depends on P.
+
+To reproduce:
+```bash
+cd modeE
+make B=1-8 P="4 8 16"           # logs in log/, one per window size
+make B=64-64                    # 8,192 words, P = 4
+```
+
+## MODE E: Decimation (`modeE_decim/`)
+
+Mode E used as a decimate-by-R boxcar filter (integrate-and-dump, first-order CIC): each output is the sum (SUM) or average (AVG) of R consecutive samples. The input is a 256-sample sine period plus white noise (16-bit samples in 32-bit words), so the benchmark also reports the filter's SNR gain. WICD, `-O3 -funroll-loops`.
+
+| R | Speedup, AVG (128 → 8,192 samples) | Speedup, SUM (8,192) | SNR gain (8,192) | Theory, 10·log10(R) |
+|---|---|---|---|---|
+| 2 | 3.57× → **4.94×** | 4.44× | 3.00 dB | 3.01 dB |
+| 4 | 3.05× → 3.97× | 3.78× | 6.04 dB | 6.02 dB |
+| 8 | 3.15× → 4.08× | 3.89× | 8.78 dB | 9.03 dB |
+| 16 | 2.79× → 3.60× | 3.63× | 11.85 dB | 12.04 dB |
+
+- **Correctness.** HYDRA and software both match the C golden model bit for bit, including AVG's arithmetic-shift rounding.
+- **SNR.** The measured gain is within 0.25 dB of the white-noise theory at every R. The boxcar's passband droop on the sine is part of the reference, so it is not counted as noise.
+- **HYDRA cost.** About L + 46 cycles for every R, as in the 1D max-pool.
+
+To reproduce:
+```bash
+cd modeE_decim
+make B=64-64 P="2 4 8 16" OP="SUM AVG"
+make B=1-1 P="2 4 8 16"         # 128-sample points
+python3 summarize.py            # Markdown table: cycles, speedup, SNR in/out/gain
+```
 
 ## MODE E: 2D pooling on LeNet-5 (`modeE_pool2d/`)
 
@@ -179,11 +235,14 @@ export UV_CACHE_DIR=/tmp/$USER/uv_cache
 ```
 This ensures that Wally's setup script doesn't create a heavy Python virtual environment in your own personal space.
 
-6. Now you should be ready to compile and run C code into Wally. Simply modify the Makefile `TARGET` line to make sure it points at the file you want to run, for example `hydra_test.c`, then:
+6. Now you should be ready to compile and run C code into Wally. Each benchmark folder has a Makefile that compiles `hydra.c`, runs it on Wally in Questa through `wsim`, and saves the transcript in `log/`, one file per configuration:
 ```bash
-$ # Compile your C code
-$ make
+$ cd modeB          # or modeE, modeE_decim, modeE_pool2d
+$ make              # default configuration
+$ make S="CICD WICD WIWD" B=1-64 O="-O2 -O3_-funroll-loops"   # sweep cache regime, size, flags
 $
-$ # Run your compiled C code
-$ wsim rv32gc --sim questa --elf hydra_test
+$ # Build only, or run a single binary by hand
+$ make compile
+$ wsim rv32gc --sim questa --elf hydra
 ```
+The variables are documented at the top of each Makefile: `S` cache regime, `B` range of 128-word blocks, `O` compiler flags (`_` stands for a space), `P` Mode E window size, `OP` reduction op, `M=1` memory-traffic build.

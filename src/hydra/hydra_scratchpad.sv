@@ -66,6 +66,7 @@ module hydra_scratchpad (
   localparam int unsigned ADDR_BITS  = $clog2(MEM_DEPTH);
   localparam int unsigned BYTE_SHIFT = $clog2(DATA_WIDTH / 8);
 
+  // Storage array (inferred as flops/SRAM) and the read-arbitration state
   logic [DATA_WIDTH-1:0] mem         [MEM_DEPTH];
   logic                  read_access;
   logic                  read_pending;
@@ -74,19 +75,23 @@ module hydra_scratchpad (
   logic [ ADDR_BITS-1:0] read_addr;
   logic [ ADDR_BITS-1:0] port_addr;
 
+  // A CPU read in its address phase (the scratchpad is read-only from the bus)
   assign read_access  = HTRANS[1] && HSEL && !HWRITE && HREADY;
 
   // Single port: HYDRA writes win; otherwise serve a held read, then a new read
   assign read_addr    = read_pending ? pending_addr : HADDR[ADDR_BITS+BYTE_SHIFT-1:BYTE_SHIFT];
   assign port_addr    = SCRATCH_WE ? SCRATCH_WADDR[ADDR_BITS+BYTE_SHIFT-1:BYTE_SHIFT] : read_addr;
+  // A read stalls whenever HYDRA uses the port in the same cycle
   assign read_stall   = SCRATCH_WE && (read_access || read_pending);
 
   // Never signals errors
   assign HREADYOUT    = !read_stall;
   assign HRESP        = 0;
+  // Drive data only when the port actually serves a read this cycle
   assign HRDATA       = (!SCRATCH_WE && (read_access || read_pending)) ? mem[port_addr] : '0;
 
   always_ff @(posedge clk) begin
+    // Reset clears only the read-hold state; memory contents are undefined until written
     if (!rst_n) begin
       read_pending <= 0;
       pending_addr <= '0;

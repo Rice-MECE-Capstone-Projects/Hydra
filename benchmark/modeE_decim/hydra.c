@@ -72,10 +72,12 @@ uintptr_t handle_trap(uintptr_t cause, uintptr_t epc, uintptr_t regs[32]) {
 //       can cause write-back fluctuations that distort the measured speedup.
 //       Instead, sweep BENCH_BLOCKS using the provided Makefile.
 #define MAX_BLOCKS       64 // default
+// Buffer capacity in words, the poison fill value, and the seed of the noise generator
 #define MAX_LEN          (NUM_ELEMS * MAX_BLOCKS)
 #define POISON           0xDEADBEEFu
 #define SEED             0x1234ABCDu
 
+// Sweep range, in 128-word blocks: one data point per block count in [MIN_BLOCKS, BENCH_BLOCKS]
 #ifndef MIN_BLOCKS
     #define MIN_BLOCKS 1
 #endif
@@ -91,27 +93,32 @@ uintptr_t handle_trap(uintptr_t cause, uintptr_t epc, uintptr_t regs[32]) {
 #define WICD 1 // default
 #define WIWD 2
 
+// Cache regime for the timed runs, picked at compile time (-DSTATE=..., Makefile S=)
 #ifndef STATE
     #define STATE WICD
 #endif
 #if (STATE != CICD) && (STATE != WICD) && (STATE != WIWD)
     #error "STATE must be in list {CICD, WICD, WIWD}"
 #endif
+// Printable names, indexed by STATE
 static const char *const STATE_NAME[] = { "CICD", "WICD", "WIWD" };
 
 // SUM keeps the full-precision block sum; AVG shifts it right by log2(R)
 #define SUM 0
 #define AVG 1 // default
 
+// Reduction op, picked at compile time (-DOP=..., Makefile OP=)
 #ifndef OP
     #define OP AVG
 #endif
 #if (OP != SUM) && (OP != AVG)
     #error "OP must be in list {SUM, AVG}"
 #endif
+// HYDRA's AVG divides with a shift, so R must be a power of two
 #if (POOL_SIZE < 2) || (POOL_SIZE & (POOL_SIZE - 1))
     #error "POOL_SIZE (decimation factor R) must be a power of two >= 2"
 #endif
+// Map OP to the CTRL bits and to the matching output rule for the software and golden model
 #if OP == AVG
     #define HYDRA_MMR_CTRL_OP HYDRA_MMR_CTRL_POOL_AVG
     #define DECIM_OUT(acc)    ((acc) >> POOL_BITS) // arithmetic shift, as in the RTL
@@ -138,15 +145,18 @@ static int32_t sine_tab[SINE_PERIOD];
 // -------------------------Buffer preparation (never timed)-------------------------
 // Rotation recurrence instead of libm sin(); error after one period is ~1e-13
 static void init_sine(void) {
+    // (c, s) = (cos, sin) of the current phase; each step rotates it by 2*pi/SINE_PERIOD
     double c = 1.0, s = 0.0, t;
     for (uint32_t i = 0; i < SINE_PERIOD; i++) {
         double v = SINE_AMP * s;
+        // Round to the nearest integer sample
         sine_tab[i] = (int32_t)(v >= 0 ? v + 0.5 : v - 0.5);
         t = c * SINE_COS - s * SINE_SIN;
         s = s * SINE_COS + c * SINE_SIN;
         c = t;
     }
 }
+// Input sample = sine + noise, where noise is the top bits of a 32-bit LCG (signed)
 static void init_src(uint32_t len) {
     uint32_t x = SEED;
     for (uint32_t i = 0; i < len; i++) {
@@ -154,6 +164,7 @@ static void init_src(uint32_t len) {
         src_buf[i] = sine_tab[i % SINE_PERIOD] + ((int32_t)x >> NOISE_SHIFT);
     }
 }
+// Fill both output buffers with POISON first, so stale data from an earlier run cannot pass
 static void poison_dst_sw(uint32_t len) {
     for (uint32_t i = 0; i < len; i++)
         dst_sw[i] = POISON;
@@ -188,7 +199,7 @@ uint32_t hydra_modeE_decim(uint32_t src, uint32_t dst, uint32_t len, perf_t *out
     perf_t   t0, t1;
 
     // 1. Program memory addresses and transfer size
-    t0 = perf_begin();
+    t0 = perf_begin(); // start of the timed window
     BUSMON_MARK(1); // PERF_MEM only: bus-monitor window start
     HYDRA_MMR->SRC  = src;
     HYDRA_MMR->DST  = dst;
@@ -222,6 +233,7 @@ void modeE_decim_software(const int32_t *restrict src, int32_t *restrict dst,
     t0 = perf_begin();
     BUSMON_MARK(3); // PERF_MEM only: bus-monitor window start
     for (uint32_t i = 0; i < len; i += POOL_SIZE) {
+        // Integrate R samples, then dump one output (shifted for AVG)
         int32_t acc = 0;
         for (uint32_t j = 0; j < POOL_SIZE; j++)
             acc += src[i + j];
@@ -242,6 +254,7 @@ void measure_overhead(perf_t *out) {
 }
 
 // -------------------------Non-Timed kernels: Verification-------------------------
+// Expected value of output word out_idx, recomputed from src_buf (same rule as the kernel)
 static inline int32_t golden_e_decim(uint32_t out_idx) {
     uint32_t first = out_idx * POOL_SIZE;
     int32_t  acc   = 0;
@@ -257,6 +270,7 @@ static uint32_t verify(const volatile int32_t *dst, uint32_t out_len) {
             return (i + 1);
     return 0;
 }
+// Print the failing output with the input index where its block starts
 static void report_mismatch(const char *who, const volatile int32_t *dst, uint32_t idx) {
     printf("[FAIL] %s mismatch at output index %" PRIu32 " (input group starts at %" PRIu32 "): "
            "got=0x%08" PRIx32 " expected=0x%08" PRIx32 "\n\r",
@@ -267,8 +281,10 @@ static void report_mismatch(const char *who, const volatile int32_t *dst, uint32
 // log2 by repeated squaring, so no libm is needed; accurate to ~1e-9 for x > 0
 static double log2_d(double x) {
     double r = 0.0, b = 0.5;
+    // Normalise x into [1, 2), collecting the integer part of the log in r
     while (x >= 2.0) { x *= 0.5; r += 1.0; }
     while (x <  1.0) { x *= 2.0; r -= 1.0; }
+    // Each squaring yields one fractional bit: if x^2 >= 2, that bit (worth b) is 1
     for (int i = 0; i < 30; i++, b *= 0.5) {
         x *= x;
         if (x >= 2.0) { x *= 0.5; r += b; }
@@ -279,6 +295,7 @@ static double db10(double ratio) { return 3.0102999566398120 * log2_d(ratio); } 
 
 // printf here has no %f, so print dB values as fixed point with two decimals
 static void print_db(const char *label, double db) {
+    // Round to hundredths and print the sign and magnitude separately
     int32_t q = (int32_t)(db >= 0 ? db * 100 + 0.5 : db * 100 - 0.5);
     uint32_t a = (uint32_t)(q < 0 ? -q : q);
     printf("%s%s%" PRIu32 ".%02" PRIu32 " dB", label, q < 0 ? "-" : "", a / 100, a % 100);
@@ -291,15 +308,18 @@ static void print_db(const char *label, double db) {
 // as noise. For white noise the expected gain is 10*log10(R).
 static void report_snr(const volatile int32_t *dst, uint32_t len) {
     double sig_in = 0, noise_in = 0, sig_out = 0, noise_out = 0;
+    // AVG divides each block sum by R, SUM does not
     double scale = (OP == AVG) ? 1.0 / POOL_SIZE : 1.0;
 
     for (uint32_t i = 0; i < len; i++) {
+        // Input power: the clean sine is the signal, everything else is noise
         double s = sine_tab[i % SINE_PERIOD];
         double n = src_buf[i] - s;
         sig_in   += s * s;
         noise_in += n * n;
     }
     for (uint32_t k = 0; k < len / POOL_SIZE; k++) {
+        // Output reference: the same block sum of the clean sine, without the integer shift
         double ref = 0;
         for (uint32_t j = 0; j < POOL_SIZE; j++)
             ref += sine_tab[(k * POOL_SIZE + j) % SINE_PERIOD];
@@ -309,6 +329,7 @@ static void report_snr(const volatile int32_t *dst, uint32_t len) {
         noise_out += e * e;
     }
 
+    // SNR in dB, and the gain the decimator gave
     double snr_in  = db10(sig_in / noise_in);
     double snr_out = db10(sig_out / noise_out);
     printf("len = %" PRIu32 ": ", len);
@@ -322,6 +343,7 @@ static void report_snr(const volatile int32_t *dst, uint32_t len) {
 // -------------------------One data point-------------------------
 static uint32_t run_point(uint32_t len) {
     uint32_t src_addr = (uint32_t)src_buf;
+    // Each block of R input samples produces one output sample
     uint32_t out_len  = len / POOL_SIZE;
     perf_t  hw, sw, discard;
     uint32_t bad;
@@ -341,8 +363,8 @@ static uint32_t run_point(uint32_t len) {
     // 1. Timed HYDRA run, then verify its scratchpad output
     init_src(len);
     poison_scratch(out_len);
-    cache_mgmt(len);
-    if (hydra_modeE_decim(src_addr, HYDRA_SCRATCH_BASE, len, &hw)) {
+    cache_mgmt(len);  // set the cache regime last, just before the timed call
+    if (hydra_modeE_decim(src_addr, HYDRA_SCRATCH_BASE, len, &hw)) {  // nonzero = HYDRA set STATUS.ERROR
         printf("[FAIL] HYDRA reported ERROR (len=%" PRIu32 ")\n\r", len);
         return 1;
     }
@@ -350,12 +372,13 @@ static uint32_t run_point(uint32_t len) {
         report_mismatch("HYDRA", (const volatile int32_t *)HYDRA_SCRATCH, bad - 1);
         return 1;
     }
+    // HYDRA's output matched the golden model
     printf("HYDRA TRANSFER SUCCESSFUL\n\r");
 
     // 2. Timed software run, then verify its RAM output
     init_src(len);
     poison_dst_sw(out_len);
-    cache_mgmt(len);
+    cache_mgmt(len);  // same regime for the software run
     modeE_decim_software(src_buf, dst_sw, len, &sw);
     if ((bad = verify(dst_sw, out_len))) {
         report_mismatch("SOFTWARE", dst_sw, bad - 1);
@@ -369,6 +392,7 @@ static uint32_t run_point(uint32_t len) {
             len, hw.cycles, hw.instret, sw.cycles, sw.instret);
     printf("len = %" PRIu32 ": SPEEDUP = %" PRIu64 ".%02" PRIu64 "X\n\r",
             len, speedup_x100 / 100, speedup_x100 % 100);
+    // Memory-traffic lines for summarize_mem.py (printed only in M=1 builds)
     print_perf_mem("HYDRA", len, hw);
     print_perf_mem("SW", len, sw);
     report_snr((const volatile int32_t *)HYDRA_SCRATCH, len);
@@ -380,14 +404,16 @@ static uint32_t run_point(uint32_t len) {
 int main(void) {
     perf_t ovh;
 
+    // Measure the cost of a perf_begin()/perf_end() pair; it is reported, not subtracted
     measure_overhead(&ovh); // warm-up call
     measure_overhead(&ovh); // measured call
-    init_sine();
+    init_sine();  // sine table used by every init_src()
 
     printf("\n\r-------------------------HYDRA MODE E DECIMATION (%s, R = %d, %s, blocks %"PRIu32":%" PRIu32 ")-------------------------\r",
             OP_NAME[OP], POOL_SIZE, STATE_NAME[STATE], MIN_BLOCKS, BENCH_BLOCKS);
     printf("\t\t\t\t\t\t\t counter overhead: %" PRIu64 " cyc, %" PRIu64 " inst\n\r", ovh.cycles, ovh.instret);
 
+    // One data point per block count; stop at the first failure
     for (uint32_t b = MIN_BLOCKS; b <= BENCH_BLOCKS; b++)
         if (run_point(NUM_ELEMS * b)) return 1;
 

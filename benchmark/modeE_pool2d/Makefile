@@ -45,11 +45,15 @@
 #		like shown in example above
 
 
+# Paths: Wally's bare-metal C runtime (crt.S, syscalls.c, linker script), its helper tools,
+# and the folder that collects one simulation log per configuration
 WALLY_DIR	= ../../wally/examples/C
 # Pre-build the memfile here: elf2hex fails when Questa runs it (Questa's libstdc++ is too old)
 WALLY_BIN	= ../../wally/bin
 OUT_DIR		= ./log
 
+# Defaults for the sweep variables (each may hold several space-separated values).
+# P is fixed: LeNet-5 pools 2x2, and hydra.c refuses any other window
 T	?= hydra
 S	?= WICD
 O	?= -O3_-funroll-loops
@@ -70,6 +74,12 @@ endif
 
 .PHONY: all
 
+# all: sweep every combination of S, O and OP. For each one it
+#   1. converts '_' in O back to spaces (so one O value can hold several flags),
+#   2. calls `make compile` with -DSTATE, -DPOOL_SIZE=2, -DOP and -DDUMP,
+#   3. runs the ELF on Wally (rv32gc) in Questa with wsim, building the RTL with
+#      HYDRA_POOL_SIZE=2 (and HYDRA_BUSMON when M=1), and saves the transcript in log/,
+#   4. stops at the first failing simulation.
 all:
 	@mkdir -p $(OUT_DIR)
 	@for t in $(T); do	\
@@ -92,10 +102,14 @@ all:
 		done; \
 	done
 
+# Flags for a single `make compile` (set by `all`, or derived from S/O/OP when run directly)
 TARGET	?= 	$(T)
 SFLAG	?= 	"-DSTATE=$(S)"
 OFLAG	?= 	$(subst _, ,$(O))
 PFLAG	?=	-DPOOL_SIZE=$(P) -DOP=$(OP) -DDUMP=$(DUMP)
+# compile: build each target for Wally with the RISC-V GCC cross-compiler, then write the
+# disassembly (.objdump), the memory image wsim loads (.memfile), and the function-address
+# list Wally's testbench uses to label the trace (extractFunctionRadix.sh)
 compile:
 	@for t in $(TARGET); do	\
 		echo ">>> Compiling file '$$t.c' with $(SFLAG), $(OFLAG), $(PFLAG)";	\
@@ -112,6 +126,7 @@ compile:
 
 # Compiler flags: see ../modeE_decim/Makefile
 
+# clean: remove the build outputs (logs in log/ are kept)
 clean:
 	@for t in $(T); do	\
 		rm -f $$t $$t.objdump* $$t.memfile;	\

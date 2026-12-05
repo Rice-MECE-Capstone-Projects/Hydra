@@ -41,20 +41,24 @@ module hydra_busmon #(
     input  logic                  HREADY
 );
   // synthesis translate_off
+  // Running beat counters (64-bit, never wrap in practice) and the pending-marker flag
   longint unsigned cpu_rd, cpu_wr, cpu_hy, hy_rd, hy_wr;
   logic            mark_pending;
 
   wire accepted = HTRANS_bus[1] && HREADY;  // NONSEQ or SEQ address phase accepted
 
   always_ff @(posedge clk) begin
+    // Wally's reset is active high (unlike HYDRA's rst_n)
     if (reset) begin
       {cpu_rd, cpu_wr, cpu_hy, hy_rd, hy_wr} <= '0;
       mark_pending <= 0;
     end else begin
+      // Count one beat per accepted address phase. The bus owner is whoever hydra_grant selects
       if (accepted) begin
         if (hydra_grant) begin
           if (HWRITE_bus) hy_wr  <= hy_wr  + 1;
           else            hy_rd  <= hy_rd  + 1;
+        // CPU beats; also tally those that target HYDRA's own slave port (MMR and scratchpad)
         end else begin
           if (HWRITE_bus) cpu_wr <= cpu_wr + 1;
           else            cpu_rd <= cpu_rd + 1;
@@ -63,11 +67,13 @@ module hydra_busmon #(
       end
 
       // Marker: CPU write address phase to MARK_ADDR, data arrives in the next accepted cycle
+      // Marker data phase: HWDATA now holds the id the software wrote, so print the snapshot
       if (mark_pending && HREADY) begin
         $display("BUSMON mark=%0d cpu_rd=%0d cpu_wr=%0d cpu_hy=%0d hy_rd=%0d hy_wr=%0d",
                  HWDATA_bus, cpu_rd, cpu_wr, cpu_hy, hy_rd, hy_wr);
         mark_pending <= 0;
       end
+      // Marker address phase: remember it, and print on the next accepted cycle
       if (accepted && !hydra_grant && HWRITE_bus && HADDR_bus == MARK_ADDR[ADDR_WIDTH-1:0])
         mark_pending <= 1;
     end

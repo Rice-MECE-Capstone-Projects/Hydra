@@ -71,13 +71,16 @@ module hydra_mmr (
     output logic           [ADDR_WIDTH-1:0] dst_addr,
     output logic           [ LEN_WIDTH-1:0] length
 );
+  // Field widths used to slice CTRL and to decode the register offset
   localparam int unsigned MODE_BITS       = $bits(hydra_mode);
   localparam int unsigned MMR_OFFSET_BITS = $bits(hydra_mmr_map);
 
+  // Sticky STATUS bits, and the address-phase info of a write held for its data phase
   logic error_reg, irq_reg;
   logic phase_valid_r, phase_valid_w;
   hydra_mmr_map mmr_offset_r, mmr_offset_w;
 
+  // A read is a valid (NONSEQ/SEQ) transfer to the MMR with HWRITE low
   assign phase_valid_r = HTRANS[1] && HSEL && !HWRITE;
   assign mmr_offset_r  = hydra_mmr_map'(HADDR[MMR_OFFSET_BITS-1:0]);
 
@@ -85,10 +88,13 @@ module hydra_mmr (
   assign HREADYOUT     = 1;
   assign HRESP         = 0;
 
+  // Read path: combinational, so data is ready in the same cycle as the address phase
+  // (hydra_top registers it into the data phase)
   always_comb begin
     if (phase_valid_r && HREADY) begin
       case (mmr_offset_r)
         CTRL:
+        // CTRL reads back the fields in their register positions (START reads as the current pulse)
         HRDATA = {
           (DATA_WIDTH - MODE_BITS - DATA_BITS - 6)'(0),
           pool_2d,
@@ -102,17 +108,22 @@ module hydra_mmr (
         SRC: HRDATA = src_addr;
         DST: HRDATA = dst_addr;
         LEN: HRDATA = length;
+        // STATUS = {BUSY, ERROR, DONE}; BUSY is live from hydra_transform, the others are sticky
         STATUS: HRDATA = {(DATA_WIDTH - 3)'(0), busy, error_reg, irq_reg};
         COLS: HRDATA = pool_cols;
 
         default: HRDATA = '0;
       endcase
 
+      // Simulation trace of every MMR read
       $display(" [HYDRA]: Reading: %0h from MMR offset: %0h", HRDATA, mmr_offset_r);
     end
   end
 
+  // Write path and status: AHB writes carry data one cycle after the address, so the address
+  // phase is captured here and the register is updated in the following (data) phase
   always_ff @(posedge clk) begin
+    // Reset: no transfer, every register cleared
     if (!rst_n) begin
       phase_valid_w <= 0;
       mmr_offset_w  <= hydra_mmr_map'('0);
@@ -136,16 +147,19 @@ module hydra_mmr (
       irq_reg       <= irq ? 1 : irq_reg;
       start         <= 0;  // single-cycle pulse
 
+      // Capture the address phase of a write (valid transfer, selected, bus not stalled)
       phase_valid_w <= HTRANS[1] && HSEL && HWRITE && HREADY;  // only write during Data Phase
       mmr_offset_w  <= (HTRANS[1] && HSEL && HREADY) ? mmr_offset_r : mmr_offset_w;
       // Reads are combinational (above), so a write's data phase is never blocked
       // by a read address phase that overlaps it
+      // Data phase of a captured write. Ignored while BUSY so the running descriptor stays fixed
       if (phase_valid_w && HREADY && !busy) begin
         $display(" [HYDRA]: Writing to MMR offset: %0h with data: %0h", mmr_offset_w, HWDATA);
         case (mmr_offset_w)
           CTRL: begin
             // Clear-on-start: a new transfer begins with fresh status
             if (HWDATA[0]) {error_reg, irq_reg} <= '0;
+            // Decode the CTRL fields (bit positions are listed at the top of this file)
             start       <= HWDATA[0];
             mode        <= hydra_mode'(HWDATA[MODE_BITS:1]);
             scale_shift <= HWDATA[DATA_BITS+MODE_BITS:MODE_BITS+1];
@@ -154,14 +168,17 @@ module hydra_mmr (
             reduce_op   <= hydra_reduce_op'(HWDATA[DATA_BITS+MODE_BITS+4:DATA_BITS+MODE_BITS+3]);
             pool_2d     <= HWDATA[DATA_BITS+MODE_BITS+5];
           end
+          // Source address in RAM and destination address in the scratchpad (both bus addresses)
           SRC:    src_addr <= HWDATA[ADDR_WIDTH-1:0];
           DST:    dst_addr <= HWDATA[ADDR_WIDTH-1:0];
           // Saturate instead of truncating, so an oversized LEN fails the bounds check
           LEN:    length <= (|HWDATA[DATA_WIDTH-1:LEN_WIDTH]) ? '1 : HWDATA[LEN_WIDTH-1:0];
+          // Any write to STATUS clears DONE and ERROR
           STATUS: {error_reg, irq_reg} <= '0;
           // Saturate like LEN, so an oversized width fails the 2D width check
           COLS:   pool_cols <= (|HWDATA[DATA_WIDTH-1:LEN_WIDTH]) ? '1 : HWDATA[LEN_WIDTH-1:0];
         endcase
+      // Trace writes dropped because a transfer is running
       end else if (phase_valid_w && HREADY && busy) begin
         $display(" [HYDRA]: Ignored write to MMR offset: %0h while busy", mmr_offset_w);
       end

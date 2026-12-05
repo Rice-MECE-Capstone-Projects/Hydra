@@ -20,11 +20,15 @@ import re
 import sys
 from pathlib import Path
 
+# Log folders searched by default, one per Mode E benchmark
 HERE = Path(__file__).resolve().parent
 DEFAULT_DIRS = [HERE / "modeE" / "log", HERE / "modeE_decim" / "log", HERE / "modeE_pool2d" / "log"]
+# Line formats: the bus monitor's snapshot (one per marker), and the per-kernel counter line
+# printed by print_perf_mem() in benchmark/hydra.h
 BUS_FIELDS = ("cpu_rd", "cpu_wr", "cpu_hy", "hy_rd", "hy_wr")
 BUSMON = re.compile(r"BUSMON mark=(\d+) " + " ".join(rf"{f}=(\d+)" for f in BUS_FIELDS))
 MEM = re.compile(r"MEM (HYDRA|SW) len=(\d+): instr=(\d+) dacc=(\d+) dmiss=(\d+) dstall=(\d+)")
+# Marker ids that open/close each kernel's window, and the beats the closing marker adds
 WINDOWS = {"HYDRA": (1, 2), "SW": (3, 4)}
 MARKER_BEATS = {"cpu_wr": 1, "cpu_hy": 1}  # the window-end marker write
 
@@ -38,23 +42,29 @@ def label(log: Path) -> str:
 
 
 def parse(log: Path):
+    """Return {length: {"HYDRA": counts, "SW": counts}} for one *__MEM.log."""
+    # snaps: marker id -> counter snapshot; rows: length -> {"HYDRA"/"SW": counts}
     snaps, rows = {}, {}
     text = log.read_text(errors="replace")
     if "[FAIL]" in text or "[TRAP]" in text:
         print(f"WARNING: {log} reports a failure", file=sys.stderr)
     for line in text.splitlines():
+        # A bus-monitor snapshot: remember it until the kernel's MEM line arrives
         m = BUSMON.search(line)
         if m:
             snaps[int(m[1])] = dict(zip(BUS_FIELDS, map(int, m.groups()[1:])))
             continue
+        # A kernel finished: difference the snapshots around it and attach its HPM counts
         m = MEM.search(line)
         if m:
+            # Which kernel (HYDRA or SW) and its input length, then its marker window
             who, length = m[1], int(m[2])
             start, end = WINDOWS[who]
             if start not in snaps or end not in snaps:
                 print(f"WARNING: {log}: no bus markers for {who} len={length} "
                       "(was it built with M=1?)", file=sys.stderr)
                 continue
+            # Beats inside the window (minus the closing marker) and the CPU-side counters
             bus = {f: snaps[end][f] - snaps[start][f] - MARKER_BEATS.get(f, 0) for f in BUS_FIELDS}
             cpu = dict(zip(("instr", "dacc", "dmiss", "dstall"), map(int, m.groups()[2:])))
             rows.setdefault(length, {})[who] = {**bus, **cpu}
@@ -62,11 +72,13 @@ def parse(log: Path):
 
 
 def main():
+    # Log folders from the command line, or the three benchmark folders
     dirs = [Path(d) for d in sys.argv[1:]] or DEFAULT_DIRS
     logs = sorted(f for d in dirs for f in d.glob("*__MEM.log"))
     if not logs:
         sys.exit("No *__MEM.log files found. Run the benchmarks with `make ... M=1` first.")
 
+    # Markdown table header
     print("| Benchmark | Input words | HYDRA: bus words (HYDRA rd / CPU) | SW: bus words (CPU) "
           "| Bus traffic SW/HYDRA | CPU instr HYDRA / SW | D$ accesses HYDRA / SW "
           "| D$ misses HYDRA / SW | CPU polls of HYDRA |")
@@ -79,6 +91,8 @@ def main():
             if "HYDRA" in r and "SW" in r:
                 table[(label(log), length)] = r
     for (name, length), r in sorted(table.items()):
+        # Total shared-bus beats on each side: HYDRA's own reads plus the CPU's MMR traffic, vs.
+        # all the CPU's beats in the software kernel
         h, s = r["HYDRA"], r["SW"]
         h_cpu = h["cpu_rd"] + h["cpu_wr"]
         h_total = h["hy_rd"] + h["hy_wr"] + h_cpu

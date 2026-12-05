@@ -32,20 +32,28 @@
 
 import sys
 
+# Cache geometry: 64 B lines x 64 sets x 4 ways = 16 KiB
 LINE, SETS, WAYS = 64, 64, 4
+# Buffer placement: dst_sw first in .bss, src_buf MAX_BLOCKS * 128 words after it
 MAXB = int(sys.argv[1]) if len(sys.argv) > 1 else 64
 DST  = int(sys.argv[2], 16) if len(sys.argv) > 2 else 0x80004080   # dst_sw placed before src_buf in .bss
 SRC  = DST + MAXB * 128 * 4
 
+# Tree pseudo-LRU over 4 ways with 3 bits per set: b[0] picks a half, b[1]/b[2] a way in it.
+# victim() follows the bits to the least recently used way; update() points them away from w
 def victim(b):  return (0 if b[1] == 0 else 1) if b[0] == 0 else (2 if b[2] == 0 else 3)
 def update(b, w):
     if w < 2: b[0], b[1] = 1, (1 if w == 0 else 0)
     else:     b[0], b[2] = 0, (1 if w == 2 else 0)
 
+# Per-set state: tag per way (None = invalid), dirty bit per way, PLRU bits
 tags  = [[None] * WAYS for _ in range(SETS)]
 dirty = [[0] * WAYS for _ in range(SETS)]
 plru  = [[0, 0, 0] for _ in range(SETS)]
 
+# One load/store: on a miss, fill an invalid way if any, else evict the PLRU victim (counting a
+# writeback if it was dirty). A store marks the line dirty (write-allocate, write-back).
+# st = [misses, writebacks] for the current block
 def access(addr, write, st):
     ln = addr // LINE; s, t = ln % SETS, ln // SETS
     if t in tags[s]: w = tags[s].index(t)
@@ -59,6 +67,8 @@ def access(addr, write, st):
 
 print(f"MAX_BLOCKS={MAXB}  dst=0x{DST:08x}  src=0x{SRC:08x}  set shift={(SRC - DST) // LINE % SETS}")
 print("block  length   misses  writebacks  cycles (model)")
+# Replay modeB_software's access order block by block: for each output word, one load from the
+# source column and one store to the sequential destination
 for b in range(MAXB):
     st, base = [0, 0], b * 128
     for r in range(8):

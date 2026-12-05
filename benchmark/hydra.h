@@ -38,6 +38,7 @@
     #define HYDRA_SCRATCH_BASE  0x20010000UL
     #define UNCORE_RAM_BASE     0x80000000UL
 
+    // MMR register file, laid out at HYDRA_MMR_BASE (see src/hydra/hydra_mmr.sv for the bit fields)
     typedef struct {
         volatile uint32_t CTRL;   // Offset 0x00
         volatile uint32_t SRC;    // Offset 0x04
@@ -47,36 +48,45 @@
         volatile uint32_t COLS;   // Offset 0x14, Mode E 2D input row width W in words
     } hydra_regs_t;
 
+    // Pointers to the MMR block, the scratchpad (HYDRA's output) and main RAM
     #define HYDRA_MMR ((hydra_regs_t *)HYDRA_MMR_BASE)
     #define HYDRA_SCRATCH ((volatile uint32_t *)HYDRA_SCRATCH_BASE)
     #define RAM   ((volatile uint32_t *)UNCORE_RAM_BASE)
 
     // -------------------------Control / status bits-------------------------
+    // CTRL: [0] START, [3:1] MODE, [12:11] REDUCE_OP (Mode E), [13] POOL_2D (Mode E).
+    // Mode C's [8:4] SCALE_SHIFT, [9] SIGNED_OUT and [10] ROUND_EN have no macros here
     #define HYDRA_MMR_CTRL_START   ( 0b1 << 0)
     #define HYDRA_MMR_CTRL_IDLE    (0b00 << 1)
     #define HYDRA_MMR_CTRL_MODEA   (0b01 << 1)
     #define HYDRA_MMR_CTRL_MODEB   (0b10 << 1)
     #define HYDRA_MMR_CTRL_MODEC   (0b11 << 1)
     #define HYDRA_MMR_CTRL_MODEE   (0b100 << 1)
+    // Mode E reduction ops (signed); AVG = window sum >> log2(window size)
     #define HYDRA_MMR_CTRL_POOL_SUM (0b00 << 11)
     #define HYDRA_MMR_CTRL_POOL_MAX (0b01 << 11)
     #define HYDRA_MMR_CTRL_POOL_MIN (0b10 << 11)
     #define HYDRA_MMR_CTRL_POOL_AVG (0b11 << 11)
     #define HYDRA_MMR_CTRL_POOL_2D  ( 0b1 << 13) // Mode E: POOL_SIZE x POOL_SIZE windows over rows of COLS words
+    // STATUS: DONE and ERROR are sticky until STATUS is written or a new START is accepted
     #define HYDRA_MMR_STATUS_DONE  ( 0b1 << 0)
     #define HYDRA_MMR_STATUS_ERROR ( 0b1 << 1)
     #define HYDRA_MMR_STATUS_BUSY  ( 0b1 << 2) // MMR writes are ignored while set
 
     // ----------------------------Mode B geometry----------------------------
+    // Mode B transposes 8x16 blocks of words, so LEN must be a multiple of NUM_ELEMS (128)
     #define BLOCK_ROWS 8
     #define BLOCK_COLS 16
     #define NUM_ELEMS  (BLOCK_ROWS * BLOCK_COLS) // from src/hydra_pkg.sv
+    // Mode E window size. The C value only sizes the software baseline and golden model; the
+    // hardware window is fixed when the RTL is compiled
     #ifndef POOL_SIZE
         #define POOL_SIZE  4 // from src/hydra_pkg.sv; must match HYDRA_POOL_SIZE (see modeE/Makefile P=)
     #endif
 
     // -------------------------Performance counters--------------------------
     typedef struct {
+        // One snapshot (or difference) of the counters read around a timed kernel
         uint64_t cycles;
         uint64_t instret;
         uint64_t icacheMiss;
@@ -88,6 +98,8 @@
     } perf_t;
 
     // Use "memory" clobber as compiler barrier
+    // Read a 64-bit counter. On RV32 the high half is read before and after the low half and
+    // the read repeats if it changed, so a carry between the two reads cannot corrupt the value
     #if __riscv_xlen == 32
         #define READ_CSR64(hi, lo) ({                                                   \
             uint32_t _h1, _l, _h2;                                                      \
@@ -98,6 +110,7 @@
             } while (_h1 != _h2); /* protect from counter rolling over */               \
             ((uint64_t)_h1 << 32) | _l;                                                 \
         })
+    // RV64: one csrr reads the whole counter
     #else
         #define READ_CSR64(hi, lo) ({                                                   \
             uint64_t _v;                                                                \
@@ -106,6 +119,7 @@
         })
     #endif
 
+    // Machine-mode cycle and retired-instruction counters
     static inline uint64_t rd_cycle(void)   { return READ_CSR64(mcycleh,   mcycle);   }
     static inline uint64_t rd_instret(void) { return READ_CSR64(minstreth, minstret); }
     // HPM counter index from wally/src/privileged/csrc.sv
@@ -125,6 +139,8 @@
     #endif
 
     // Keep cycle reads innermost
+    // Snapshot at the start of a timed window. The extra counters are read first so the cycle
+    // counter brackets as little as possible
     static inline perf_t perf_begin(void) {
         perf_t p = {
             // .icacheMiss = rd_icacheMiss(),
@@ -138,6 +154,7 @@
         };
         return p;
     }
+    // Snapshot at the end of a timed window: cycles first, for the same reason
     static inline perf_t perf_end(void) {
         perf_t p = {
             .cycles     = rd_cycle(),
@@ -151,6 +168,7 @@
         };
         return p;
     }
+    // Counter differences t1 - t0 (the cost of the code between the two snapshots)
     static inline perf_t perf_delta(perf_t t1, perf_t t0) {
         perf_t d = {
             .cycles     = t1.cycles - t0.cycles,

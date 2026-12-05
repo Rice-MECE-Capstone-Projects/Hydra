@@ -36,11 +36,14 @@ module sram (
     output logic [DATA_WIDTH-1:0] dataout  // registered data output (only updated on read)
 );
 
+  // Two implementations, chosen at elaboration: hard SRAM macros (SRAM_SUPPORTED) or flip-flops
   generate
+    // Macro version: the memory is split into banks of 1024 words (256 rows x 4 columns each)
     if (SRAM_SUPPORTED) begin : gen_SRAM
       localparam int unsigned BANKS_NUM = MEM_DEPTH / 1024;
       localparam int unsigned ACTUAL_BANKS_NUM = (MEM_DEPTH + 1023) / 1024;  // integer ceiling division
       localparam int unsigned MEM_WIDTH = (ACTUAL_BANKS_NUM > 1) ? $clog2(ACTUAL_BANKS_NUM) : 1;
+      // MEM_DEPTH is rounded up to whole banks; warn when that makes the memory larger than configured
       if (ACTUAL_BANKS_NUM != BANKS_NUM)
         $warning(
             "Using SRAM capacity of %0d KiB, instead of specified config (%0d bytes).",
@@ -48,6 +51,8 @@ module sram (
             SCRATCH_BYTES
         );
 
+      // Word address, address inside a bank, per-bank read data, bank enables, and the registered
+      // bank select used to pick the read data
       logic [ADDR_WIDTH-1:0] waddr;
       logic [9:0] addr;
       logic [DATA_WIDTH-1:0] bank_data[ACTUAL_BANKS_NUM];
@@ -56,23 +61,28 @@ module sram (
 
       // convert scratchpad byte-addressed format to word-indexed for ASAP7
       assign waddr = ADDRESS >> BYTE_SHIFT;
+      // Low 10 bits index a word inside a bank; the bits above them pick the bank
       assign addr = waddr[9:0];
       assign dataout = bank_data[sel];
+      // The banks' outputs are registered, so remember which bank was read to mux its data next cycle
       always_ff @(posedge clk) if (read && |bank_enable) sel <= waddr[10+:MEM_WIDTH];
 
+      // One macro per bank, enabled only when the access falls in its address range
       for (genvar i = 0; i < ACTUAL_BANKS_NUM; i++) begin : g_array
         assign bank_enable[i] = banksel && (waddr[10+:MEM_WIDTH] == i);
 
+        // Pick the macro whose word width matches DATA_WIDTH
         if (DATA_WIDTH == 16) begin : g_bank
           srambank_256x4x16_6t122 sram (
               .clk,
-              .ADDRESS(addr),
+              .ADDRESS(addr),  // word inside the bank
               .wd,
-              .banksel(bank_enable[i]),
+              .banksel(bank_enable[i]),  // only this bank's slice of the address space
               .read,
               .write,
-              .dataout(bank_data[i])
+              .dataout(bank_data[i])  // registered read data, muxed by sel
           );
+        // Same connections for the 32-bit macro (the one HYDRA's rv32 configuration uses)
         end else if (DATA_WIDTH == 32) begin : g_bank
           srambank_256x4x32_6t122 sram (
               .clk,
@@ -83,6 +93,7 @@ module sram (
               .write,
               .dataout(bank_data[i])
           );
+        // ... and for the 64-bit macro
         end else if (DATA_WIDTH == 64) begin : g_bank
           srambank_256x4x64_6t122 sram (
               .clk,
@@ -93,9 +104,12 @@ module sram (
               .write,
               .dataout(bank_data[i])
           );
+        // Any other width has no macro
         end else
           $fatal(1, "SRAM implementation currently only supports DATA_WIDTH = {16, 32, 64}!");
       end
+    // Flip-flop version for flows without SRAM macros: one synchronous array, write has priority,
+    // read data is registered like the macro's
     end else begin : gen_FF
       logic [DATA_WIDTH-1:0] mem[MEM_DEPTH];
       always_ff @(posedge clk) begin

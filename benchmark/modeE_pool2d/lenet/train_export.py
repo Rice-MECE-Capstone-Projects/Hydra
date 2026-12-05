@@ -34,6 +34,7 @@ from pathlib import Path
 import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
 
+# MNIST mirror and its four files: name, header bytes to skip, array shape
 HERE = Path(__file__).resolve().parent
 MNIST_URL = "https://ossci-datasets.s3.amazonaws.com/mnist/"
 MNIST_FILES = {
@@ -74,6 +75,8 @@ def pad_images(x):
 # ---------------------------------------------------------------- layers
 def conv_forward(x, w, b):
     """Valid convolution (cross-correlation). x: N,C,H,W  w: F,C,K,K -> N,F,Ho,Wo."""
+    # im2col: every KxK patch becomes one row, so the convolution is a single matrix product.
+    # cols is returned too, because the backward pass reuses it
     f, c, k, _ = w.shape
     win = sliding_window_view(x, (k, k), axis=(2, 3))            # N,C,Ho,Wo,K,K
     n, _, ho, wo = win.shape[:4]
@@ -83,12 +86,15 @@ def conv_forward(x, w, b):
 
 
 def conv_backward(dout, cols, x_shape, w, need_dx):
+    """Gradients of conv_forward: (dx or None, dw, db)."""
     f, c, k, _ = w.shape
     n, _, ho, wo = dout.shape
+    # Weight and bias gradients from the saved patches
     d2 = dout.transpose(0, 2, 3, 1).reshape(-1, f)
     dw = (d2.T @ cols).reshape(w.shape)
     db = d2.sum(axis=0)
     dx = None
+    # Input gradient: scatter each patch gradient back to its KxK input positions
     if need_dx:
         dcols = (d2 @ w.reshape(f, -1)).reshape(n, ho, wo, c, k, k)
         dx = np.zeros(x_shape, dtype=dout.dtype)
@@ -99,11 +105,13 @@ def conv_backward(dout, cols, x_shape, w, need_dx):
 
 
 def pool_forward(x):
+    """Non-overlapping POOL x POOL max pooling on N,C,H,W."""
     n, c, h, w = x.shape
     return x.reshape(n, c, h // POOL, POOL, w // POOL, POOL).max(axis=(3, 5))
 
 
 def pool_backward(dout, x, out):
+    """Route each pooled gradient to the input position(s) that held the max."""
     up = out.repeat(POOL, axis=2).repeat(POOL, axis=3)
     mask = (x == up)
     return mask * dout.repeat(POOL, axis=2).repeat(POOL, axis=3)
@@ -111,6 +119,8 @@ def pool_backward(dout, x, out):
 
 # ---------------------------------------------------------------- model
 def init_params(rng):
+    """Random initial weights for all five layers (float32)."""
+    # He initialisation for ReLU layers; biases start at zero
     def he(shape, fan_in):
         return (rng.standard_normal(shape) * np.sqrt(2.0 / fan_in)).astype(np.float32)
     return {
@@ -124,6 +134,7 @@ def init_params(rng):
 
 def forward(p, x, keep=False):
     """x: N,1,32,32 float in [0,1]. Returns logits (and the cache for backprop)."""
+    # conv1 -> ReLU -> pool1 -> conv2 -> ReLU -> pool2 -> three fully connected layers
     a1, cols1 = conv_forward(x, p["c1w"], p["c1b"])
     r1 = np.maximum(a1, 0)
     p1 = pool_forward(r1)
@@ -147,14 +158,18 @@ def fc_head(p, p2):
 
 
 def backward(p, cache, logits, y):
+    """Softmax cross-entropy loss and the gradient of every parameter."""
     x, cols1, r1, p1, cols2, r2, p2, flat, h1, h2 = cache
     n = len(y)
+    # Softmax cross-entropy loss; its gradient w.r.t. the logits is (prob - onehot) / n
     prob = np.exp(logits - logits.max(axis=1, keepdims=True))
     prob /= prob.sum(axis=1, keepdims=True)
     loss = -np.log(prob[np.arange(n), y] + 1e-12).mean()
     d = prob
     d[np.arange(n), y] -= 1
     d /= n
+    # Backpropagate layer by layer, from the classifier back to conv1 (whose input gradient
+    # is not needed)
     g = {}
     g["f3w"], g["f3b"] = h2.T @ d, d.sum(0)
     d = (d @ p["f3w"].T) * (h2 > 0)
@@ -170,6 +185,7 @@ def backward(p, cache, logits, y):
 
 
 def accuracy(p, x, y, batch=1000):
+    """Fraction of x classified as y, evaluated in batches to bound memory."""
     hits = 0
     for i in range(0, len(x), batch):
         hits += (forward(p, x[i:i + batch]).argmax(1) == y[i:i + batch]).sum()
@@ -177,14 +193,18 @@ def accuracy(p, x, y, batch=1000):
 
 
 def train(data, epochs, seed):
+    """Train with Adam (lr 1e-3, batch 128) and return the parameters."""
     rng = np.random.default_rng(seed)
     p = init_params(rng)
+    # Adam optimiser state (first and second moments) and hyperparameters
     m = {k: np.zeros_like(v) for k, v in p.items()}
     v = {k: np.zeros_like(v) for k, v in p.items()}
     lr, b1, b2, eps, step = 1e-3, 0.9, 0.999, 1e-8, 0
+    # Training images padded to 32x32 and scaled to [0, 1]
     x = (pad_images(data["x_train"])[:, None] / 255.0).astype(np.float32)
     y = data["y_train"].astype(np.int64)
     for ep in range(epochs):
+        # One epoch: shuffled mini-batches of 128
         t0, order, losses = time.time(), rng.permutation(len(x)), []
         for i in range(0, len(x), 128):
             idx = order[i:i + 128]
@@ -192,6 +212,7 @@ def train(data, epochs, seed):
             loss, g = backward(p, cache, logits, y[idx])
             losses.append(loss)
             step += 1
+            # Adam update with bias correction
             for k in p:
                 m[k] = b1 * m[k] + (1 - b1) * g[k]
                 v[k] = b2 * v[k] + (1 - b2) * g[k] ** 2
@@ -212,6 +233,8 @@ def pool_int(x, op):
 
 
 def c_array(name, arr, per_line=12):
+    """Format an integer array as a C `static const int32_t` definition."""
+    # Values must fit int32; write per_line values per row
     flat = np.asarray(arr).reshape(-1)
     lo, hi = int(flat.min()), int(flat.max())
     if lo < -2**31 or hi >= 2**31:
@@ -223,6 +246,8 @@ def c_array(name, arr, per_line=12):
 
 
 def export(p, data, index, acc):
+    """Run test digit `index` through the integer pipeline and write the .npz and C header."""
+    # The chosen test digit, padded to 32x32 as integers
     img28 = data["x_test"][index]
     label = int(data["y_test"][index])
     img = np.pad(img28, 2).astype(np.int64)                          # 32x32 uint8 values
@@ -241,15 +266,18 @@ def export(p, data, index, acc):
     pool2_in = np.round(np.maximum(a2[0], 0) * ACT_SCALE).astype(np.int64)  # 16,10,10
     pool2_max, pool2_avg = pool_int(pool2_in, "max"), pool_int(pool2_in, "avg")
 
+    # Check that the integer pipeline still classifies the digit like the float network
     pred_int = int(fc_head(p, pool2_max[None].astype(np.float32) / ACT_SCALE).argmax())
     pred_float = int(forward(p, (img[None, None] / 255.0).astype(np.float32)).argmax())
     print(f"test digit #{index}: label {label}, float prediction {pred_float}, "
           f"integer-pipeline prediction {pred_int}")
 
+    # Arrays for the plotting scripts
     np.savez(HERE / "lenet_export.npz", image=img28, conv1=pool1_in, pool1_max=pool1_max,
              pool1_avg=pool1_avg, pool2_in=pool2_in, pool2_max=pool2_max, label=label,
              pred=pred_int, pred_float=pred_float, index=index, acc=acc)
 
+    # C header for hydra.c: comment block, shape macros, then one const array per tensor
     hdr = HERE.parent / "lenet_data.h"
     with open(hdr, "w") as f:
         f.write(f"""// Generated by lenet/train_export.py -- do not edit.
@@ -291,6 +319,7 @@ def export(p, data, index, acc):
 
 
 def main():
+    # Command-line options (see the module docstring)
     ap = argparse.ArgumentParser()
     ap.add_argument("--index", type=int, default=0, help="MNIST test image to export")
     ap.add_argument("--epochs", type=int, default=3)
@@ -298,6 +327,7 @@ def main():
     ap.add_argument("--retrain", action="store_true")
     args = ap.parse_args()
 
+    # Reuse cached weights unless --retrain; otherwise train, measure test accuracy, and cache
     data = load_mnist()
     wpath = HERE / "lenet_weights.npz"
     if wpath.exists() and not args.retrain:

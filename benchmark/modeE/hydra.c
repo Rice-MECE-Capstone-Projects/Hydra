@@ -64,10 +64,12 @@ uintptr_t handle_trap(uintptr_t cause, uintptr_t epc, uintptr_t regs[32]) {
 //       can cause write-back fluctuations that distort the measured speedup.
 //       Instead, sweep BENCH_BLOCKS using the provided Makefile.
 #define MAX_BLOCKS       64 // default
+// Buffer capacity in words, the poison fill value, and the seed of the input pattern
 #define MAX_LEN          (NUM_ELEMS * MAX_BLOCKS)
 #define POISON           0xDEADBEEFu
 #define SEED             0x1234ABCDu
 
+// Sweep range, in 128-word blocks: one data point per block count in [MIN_BLOCKS, BENCH_BLOCKS]
 #ifndef MIN_BLOCKS
     #define MIN_BLOCKS 1
 #endif
@@ -83,12 +85,14 @@ uintptr_t handle_trap(uintptr_t cause, uintptr_t epc, uintptr_t regs[32]) {
 #define WICD 1 // default
 #define WIWD 2
 
+// Cache regime for the timed runs, picked at compile time (-DSTATE=..., Makefile S=)
 #ifndef STATE
     #define STATE WICD
 #endif
 #if (STATE != CICD) && (STATE != WICD) && (STATE != WIWD)
     #error "STATE must be in list {CICD, WICD, WIWD}"
 #endif
+// Printable names, indexed by STATE
 static const char *const STATE_NAME[] = { "CICD", "WICD", "WIWD" };
 
 // Line-aligned buffers in cacheable main RAM
@@ -96,6 +100,8 @@ static uint32_t src_buf[MAX_LEN] __attribute__((aligned(CACHE_LINE_BYTES)));
 static uint32_t dst_sw [MAX_LEN] __attribute__((aligned(CACHE_LINE_BYTES)));
 
 // -------------------------Buffer preparation (never timed)-------------------------
+// Pseudo-random source pattern (32-bit LCG); about half the words are negative as int32,
+// which exercises the signed compare
 static void init_src(uint32_t len) {
     uint32_t x = SEED;
     for (uint32_t i = 0; i < len; i++) {
@@ -103,6 +109,7 @@ static void init_src(uint32_t len) {
         src_buf[i] = x;
     }
 }
+// Fill both output buffers with POISON first, so stale data from an earlier run cannot pass
 static void poison_dst_sw(uint32_t len) {
     for (uint32_t i = 0; i < len; i++)
         dst_sw[i] = POISON;
@@ -137,7 +144,7 @@ uint32_t hydra_modeE_max(uint32_t src, uint32_t dst, uint32_t len, perf_t *out) 
     perf_t   t0, t1;
 
     // 1. Program memory addresses and transfer size
-    t0 = perf_begin();
+    t0 = perf_begin(); // start of the timed window
     BUSMON_MARK(1); // PERF_MEM only: bus-monitor window start
     HYDRA_MMR->SRC  = src;
     HYDRA_MMR->DST  = dst;
@@ -168,6 +175,7 @@ void modeE_max_software(const uint32_t *restrict src, uint32_t *restrict dst,
 
     t0 = perf_begin();
     BUSMON_MARK(3); // PERF_MEM only: bus-monitor window start
+    // One output per window: keep the largest signed word of src[i .. i+POOL_SIZE-1]
     for (uint32_t i = 0; i < len; i += POOL_SIZE) {
         uint32_t max = src[i];
         for (uint32_t j = 1; j < POOL_SIZE; j++)
@@ -190,6 +198,7 @@ void measure_overhead(perf_t *out) {
 }
 
 // -------------------------Non-Timed kernels: Verification-------------------------
+// Expected value of output word out_idx, recomputed from src_buf (same rule as the kernel)
 static inline uint32_t golden_e_max(uint32_t out_idx) {
     uint32_t first = out_idx * POOL_SIZE;
     uint32_t max   = src_buf[first];
@@ -206,6 +215,7 @@ static uint32_t verify(const volatile uint32_t *dst, uint32_t out_len) {
             return (i + 1);
     return 0;
 }
+// Print the failing output with the input index where its window starts
 static void report_mismatch(const char *who, const volatile uint32_t *dst, uint32_t idx) {
     printf("[FAIL] %s mismatch at output index %" PRIu32 " (input group starts at %" PRIu32 "): "
            "got=0x%08" PRIx32 " expected=0x%08" PRIx32 "\n\r",
@@ -215,6 +225,7 @@ static void report_mismatch(const char *who, const volatile uint32_t *dst, uint3
 // -------------------------One data point-------------------------
 static uint32_t run_point(uint32_t len) {
     uint32_t src_addr = (uint32_t)src_buf;
+    // Each window of POOL_SIZE input words produces one output word
     uint32_t out_len  = len / POOL_SIZE;
     perf_t  hw, sw, discard;
     uint32_t bad;
@@ -234,8 +245,8 @@ static uint32_t run_point(uint32_t len) {
     // 1. Timed HYDRA run, then verify its scratchpad output
     init_src(len);
     poison_scratch(out_len);
-    cache_mgmt(len);
-    if (hydra_modeE_max(src_addr, HYDRA_SCRATCH_BASE, len, &hw)) {
+    cache_mgmt(len);  // set the cache regime last, just before the timed call
+    if (hydra_modeE_max(src_addr, HYDRA_SCRATCH_BASE, len, &hw)) {  // nonzero = HYDRA set STATUS.ERROR
         printf("[FAIL] HYDRA reported ERROR (len=%" PRIu32 ")\n\r", len);
         return 1;
     }
@@ -243,12 +254,13 @@ static uint32_t run_point(uint32_t len) {
         report_mismatch("HYDRA", HYDRA_SCRATCH, bad - 1);
         return 1;
     }
+    // HYDRA's output matched the golden model
     printf("HYDRA TRANSFER SUCCESSFUL\n\r");
 
     // 2. Timed software run, then verify its RAM output
     init_src(len);
     poison_dst_sw(out_len);
-    cache_mgmt(len);
+    cache_mgmt(len);  // same regime for the software run
     modeE_max_software(src_buf, dst_sw, len, &sw);
     if ((bad = verify(dst_sw, out_len))) {
         report_mismatch("SOFTWARE", dst_sw, bad - 1);
@@ -256,11 +268,13 @@ static uint32_t run_point(uint32_t len) {
     }
 
     // 3. Report after both measurements are captured
+    // Speedup = SW / HYDRA cycles, as fixed point (this printf has no %f)
     uint64_t speedup_x100 = (sw.cycles * 100 + hw.cycles / 2) / hw.cycles;
     printf("len = %" PRIu32 ": HYDRA = %" PRIu64 " cyc, %" PRIu64 " instr | SW = %" PRIu64 " cyc %" PRIu64 " instr \r",
             len, hw.cycles, hw.instret, sw.cycles, sw.instret);
     printf("len = %" PRIu32 ": SPEEDUP = %" PRIu64 ".%02" PRIu64 "X\n\r",
             len, speedup_x100 / 100, speedup_x100 % 100);
+    // Memory-traffic lines for summarize_mem.py (printed only in M=1 builds)
     print_perf_mem("HYDRA", len, hw);
     print_perf_mem("SW", len, sw);
 
@@ -271,6 +285,7 @@ static uint32_t run_point(uint32_t len) {
 int main(void) {
     perf_t ovh;
 
+    // Measure the cost of a perf_begin()/perf_end() pair; it is reported, not subtracted
     measure_overhead(&ovh); // warm-up call
     measure_overhead(&ovh); // measured call
 
@@ -278,6 +293,7 @@ int main(void) {
             STATE_NAME[STATE], MIN_BLOCKS, BENCH_BLOCKS);
     printf("\t\t\t\t\t\t\t counter overhead: %" PRIu64 " cyc, %" PRIu64 " inst\n\r", ovh.cycles, ovh.instret);
 
+    // One data point per block count; stop at the first failure
     for (uint32_t b = MIN_BLOCKS; b <= BENCH_BLOCKS; b++)
         if (run_point(NUM_ELEMS * b)) return 1;
 

@@ -27,6 +27,7 @@
 `timescale 1ns / 1ps
 package hydra_pkg;
   // -------------------------AHB Typedefs-------------------------
+  // HBURST encodings (AMBA AHB-Lite). HYDRA issues INCR16 bursts by default (BURST_TYPE)
   typedef enum logic [2:0] {
     SINGLE = 3'b000,
     INCR   = 3'b001,
@@ -38,6 +39,7 @@ package hydra_pkg;
     INCR16 = 3'b111
   } ahb_burst_type;
 
+  // HTRANS encodings: IDLE = no transfer, NONSEQ = first beat of a burst, SEQ = later beats
   typedef enum logic [1:0] {
     AHB_IDLE   = 2'b00,
     AHB_BUSY   = 2'b01,
@@ -45,6 +47,7 @@ package hydra_pkg;
     AHB_SEQ    = 2'b11
   } ahb_trans_type;
 
+  // HSIZE encodings: bytes per beat = 2^HSIZE. HYDRA always moves 32-bit words (WORD)
   typedef enum logic [2:0] {
     BYTE   = 3'b000,
     HALF   = 3'b001,
@@ -57,6 +60,7 @@ package hydra_pkg;
   } ahb_size_type;
 
   // -------------------------Parameters-------------------------
+  // Bus widths; rv32gc Wally uses 32-bit addresses and a 32-bit AHB data bus
   parameter  int unsigned   ADDR_WIDTH  = 32;
   parameter  int unsigned   DATA_WIDTH  = 32;
 
@@ -64,7 +68,9 @@ package hydra_pkg;
   parameter  int unsigned   BLOCK_ROWS  = 8;
   parameter  int unsigned   BLOCK_COLS  = 16;
 
+  // Burst used by the AHB master FSM; one 16-beat burst reads one row of a Mode B block
   parameter  ahb_burst_type BURST_TYPE  = INCR16;
+  // Mode C output width in bits (INT32 -> INT8, so 4 results are packed per output word)
   parameter  int unsigned   QUANT_DIM   = 8;
   // Mode E window (power of 2). Override at compile time with +define+HYDRA_POOL_SIZE=<n>
 `ifndef HYDRA_POOL_SIZE
@@ -82,6 +88,7 @@ package hydra_pkg;
   // Scratchpad has 32 KB at 32-bit words
   parameter  int unsigned   MEM_SIZE    = 8192;
 
+  // Derived sizes: bytes per MMR register / word, bits to index a bit within a word, scratchpad bytes
   localparam int unsigned   REG_STRIDE  = DATA_WIDTH / 8;
   localparam int unsigned   DATA_BITS   = $clog2(DATA_WIDTH);
   localparam int unsigned   SCRATCH_BYTES = 4 * MEM_SIZE;
@@ -93,12 +100,16 @@ package hydra_pkg;
                                           POOL_SIZE * POOL_SIZE : DATA_WIDTH / QUANT_DIM;
   localparam int unsigned   MAX_LEN     = MEM_SIZE * MAX_REDUCE;
   localparam int unsigned   LEN_WIDTH   = $clog2(MAX_LEN + 1);
+  // Beats per AHB burst, and the counter widths derived from it and from POOL_SIZE
   localparam int unsigned   NUM_BEATS   = getLen_fn(BURST_TYPE);
   localparam int unsigned   BEATS_WIDTH = $clog2(NUM_BEATS);
   localparam int unsigned   POOL_BITS   = $clog2(POOL_SIZE);
+  // Bits to index one window of a row in Mode E 2D (at least 1 so the vector is legal)
   localparam int unsigned   WIN_BITS    = (MAX_POOL_COLS > 1) ? $clog2(MAX_POOL_COLS) : 1;
 
   // -------------------------HYDRA Typedefs-------------------------
+  // CTRL.MODE field values. Mode A is reserved (accepted but not implemented: the FSM returns
+  // to IDLE at once). There is no Mode D
   typedef enum logic [2:0] {
     IDLE   = 3'b000,
     MODE_A = 3'b001,  // scatter-gather
@@ -107,6 +118,7 @@ package hydra_pkg;
     MODE_E = 3'b100   // reduction/pooling
   } hydra_mode;
 
+  // CTRL.REDUCE_OP field values for Mode E. All are signed; AVG is the window sum >>> log2(window)
   typedef enum logic [1:0] {
     POOL_SUM = 2'b00,
     POOL_MAX = 2'b01,
@@ -114,6 +126,7 @@ package hydra_pkg;
     POOL_AVG = 2'b11
   } hydra_reduce_op;
 
+  // MMR byte offsets from HYDRA_MMR_BASE, one 32-bit register each
   typedef enum logic [7:0] {
     CTRL   = 8'(0 * REG_STRIDE),
     SRC    = 8'(1 * REG_STRIDE),
@@ -127,6 +140,7 @@ package hydra_pkg;
   // Corner cases for MODE C
   const
   logic signed [DATA_WIDTH-1:0]
+  // Saturation test vectors for quant_fn(), used by the testbench
   corner_vals[] = '{
       {{(DATA_WIDTH - 1) {1'b0}}, 1'b1},  // +1 (no clip)
       {1'b0, {(DATA_WIDTH - 1) {1'b1}}},  // maximum positive (clip)
@@ -135,6 +149,7 @@ package hydra_pkg;
   };
 
   // -------------------------Functions Declarations-------------------------
+  // Number of beats in a fixed-length AHB burst (INCR is treated as a single beat)
   function automatic int getLen_fn(ahb_burst_type b);
     case (b)
       SINGLE:  return 1;
@@ -165,24 +180,34 @@ package hydra_pkg;
                     : val;
     scaled = rounded >>> scale_shift;
 
+    // Overflow checks: for a signed result, every bit from QUANT_DIM-1 up must equal the sign
+    // bit; for an unsigned result, no bit above QUANT_DIM-1 may be set (negatives saturate to 0)
     neg = scaled[DATA_WIDTH];
     ovf_signed = |scaled[DATA_WIDTH:QUANT_DIM-1] && ~&scaled[DATA_WIDTH:QUANT_DIM-1];
     ovf_unsigned = |scaled[DATA_WIDTH:QUANT_DIM];
 
+    // Saturate to the most positive/negative representable value, otherwise keep the low bits
     if (signed_out && ovf_signed) return {neg, {(QUANT_DIM - 1) {~neg}}};
     else if (!signed_out && ovf_unsigned) return {QUANT_DIM{~neg}};
     else return scaled[QUANT_DIM-1:0];
   endfunction
 
+  // One step of the Mode E reduction: fold elem into the running window result acc.
+  //      first : 1 = elem is the first word of a window, so it starts a new result
+  //      op    : MAX/MIN compare as signed; SUM and AVG both accumulate (the AVG shift is
+  //              applied by hydra_transform once the window is complete)
   function automatic logic [DATA_WIDTH-1:0] reduce_fn(
       logic [DATA_WIDTH-1:0] acc, logic [DATA_WIDTH-1:0] elem, hydra_reduce_op op, logic first);
     logic signed [DATA_WIDTH-1:0] s_acc, s_elem;
+    // Signed views so MAX/MIN compare two's-complement values
     s_acc  = $signed(acc);
     s_elem = $signed(elem);
+    // The first word of a window starts the result, whatever the op
     if (first) begin
       return elem;
     end
     case (op)
+      // Otherwise keep the larger (MAX) or smaller (MIN) value, or add (SUM and AVG)
       POOL_MAX: return (s_elem > s_acc) ? elem : acc;
       POOL_MIN: return (s_elem < s_acc) ? elem : acc;
       default:  return acc + elem;

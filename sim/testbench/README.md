@@ -8,9 +8,9 @@ If this is your first time running the project, create the QuestaSim working lib
 vlib work
 ```
 
-This only needs to be done once per environment. Two executable scripts are provided at the root of `src/hydra/`:
+This only needs to be done once per environment. Run everything from `sim/testbench/`, where two executable scripts are provided:
 
-- **`run`** — headless simulation. Compiles all source files and runs the testbench without opening any GUI, then exits. All `$display` output is captured in `hydra_tb.log` and waveform data is dumped to `hydra_tb.vcd`. This is the quickest way to iterate: edit a source file, run `./run`, and check the log.
+- **`run`** — headless simulation. Compiles `src/hydra_pkg.sv`, `hydra_arbiter`, `hydra_scratchpad`, `hydra_transform` and `hydra_tb.sv` (the testbench drives the transform's MMR-side inputs directly, so `hydra_top` and `hydra_mmr` are not included) and runs the testbench without opening any GUI, then exits. All `$display` output is captured in `hydra_tb.log` and waveform data is dumped to `hydra_tb.vcd`. This is the quickest way to iterate: edit a source file, run `./run`, and check the log.
 
 - **`runwave`** — GUI simulation. Compiles and opens QuestaSim's graphical interface with all signals already added to the Wave window and the simulation run in full. `$display` output appears in QuestaSim's Transcript panel and waveforms are interactive in the Wave panel. Use this when you need more in-depth visual inspection inside QuestaSim — it gives you access to memory cell contents and additional debugging tools such as FSM state visualization.
 

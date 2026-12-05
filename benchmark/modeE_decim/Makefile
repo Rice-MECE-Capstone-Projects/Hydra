@@ -28,7 +28,7 @@
 
 # Usage: make [compile, clean] [T=...] [S=...] [B=...] [O=...] [P=...] [OP=...]
 # Examples:
-#	make T="hydra test"	O="-O2 -O3_fun-roll-loops" B="5-20 40-40" S="CICD WICD WIWD"
+#	make T="hydra test"	O="-O2 -O3_-funroll-loops" B="5-20 40-40" S="CICD WICD WIWD"
 # 	make compile T="test1 test2" O=-O1 B=32-64 S=WIWD
 #	make B=1-8 P="4 8 16"
 #	make B=64-64 P="2 4 8 16" OP="SUM AVG"
@@ -43,14 +43,17 @@
 
 # NOTE: 1. 	for multiple compiler optimization args, concatenate them with '_'
 #			like shown in example above
-#		2. 	'compile' recipe only accepts one arguments for O, B, S
+#		2. 	'compile' recipe only accepts one argument each for O, B, S
 
 
+# Paths: Wally's bare-metal C runtime (crt.S, syscalls.c, linker script), its helper tools,
+# and the folder that collects one simulation log per configuration
 WALLY_DIR	= ../../wally/examples/C
 # Pre-build the memfile here: elf2hex fails when Questa runs it (Questa's libstdc++ is too old)
 WALLY_BIN	= ../../wally/bin
 OUT_DIR		= ./log
 
+# Defaults for the sweep variables (each may hold several space-separated values)
 T	?= hydra
 S	?= WICD
 B	?= 1-MAX_BLOCKS
@@ -71,6 +74,13 @@ endif
 
 .PHONY: all
 
+# all: sweep every combination of the variables above. For each one it
+#   1. converts '_' in O back to spaces (so one O value can hold several flags),
+#   2. calls `make compile` with the matching -D flags (B=lo-hi becomes MIN_BLOCKS/BENCH_BLOCKS),
+#   3. runs the ELF on Wally (rv32gc) in Questa with wsim, saving the transcript in log/,
+#   4. stops at the first failing simulation.
+# P is passed to both sides: -DPOOL_SIZE for the C code and +define+HYDRA_POOL_SIZE for the RTL,
+# so every P value rebuilds the simulator. M=1 adds the memory-traffic flags defined above.
 all:
 	@mkdir -p $(OUT_DIR)
 	@for t in $(T); do	\
@@ -98,12 +108,16 @@ all:
 		done; \
 	done
 
+# Flags for a single `make compile` (set by `all`, or derived from S/B/O when run directly)
 TARGET	?= 	$(T)
 SFLAG	?= 	"-DSTATE=$(S)"
 BFLAG	?=	-DMIN_BLOCKS=$(word 1, $(subst -, ,$(B))) \
 			-DBENCH_BLOCKS=$(word 2, $(subst -, ,$(B)))
 OFLAG	?= 	$(subst _, ,$(O))
 PFLAG	?=	-DPOOL_SIZE=$(P) -DOP=$(OP)
+# compile: build each target for Wally with the RISC-V GCC cross-compiler, then write the
+# disassembly (.objdump), the memory image wsim loads (.memfile), and the function-address
+# list Wally's testbench uses to label the trace (extractFunctionRadix.sh)
 compile:
 	@for t in $(TARGET); do	\
 		echo ">>> Compiling file '$$t.c' with $(SFLAG), $(BFLAG), $(OFLAG), $(PFLAG)";	\
@@ -122,7 +136,8 @@ compile:
 #  -o $(TARGET) defines the name of the output file
 #  -g generates debugging symbols for gdb
 #  -O turns on basic optimization; -O3 turns on heavy optimization; omit for no optimization
-#  -march=rv64gc -mabi=lp64d =mcmodel=medany generates code for RV64GC with doubles and long/ptrs = 64 bits
+#  -march=rv32gc_zba_zbb_zbs_zicbom -mabi=ilp32d -mcmodel=medany generates code for RV32GC plus the
+#     Zba/Zbb/Zbs bit-manipulation and Zicbom cache-block (cbo.*) extensions, with doubles in FP registers
 #  -static forces static linking (no dynamic shared libraries on bare metal)
 #  -lm links the math library if necessary (when #include math.h)
 #  -nostdlib avoids inserting standard startup files and default libraries
@@ -132,11 +147,12 @@ compile:
 #  -I specifies the include path (e.g. for util.h)
 #  The last line defines the C files to compile.
 #    crt.S is needed as our startup file to initialize the processor
-#    syscalls.c implements printf through the HTIF for Spike
+#    syscalls.c implements printf through Wally's UART (see the note in hydra.c)
 # other flags from riscv-tests makefiles that don't seem to be important
 #	  -ffast-math -DPREALLOCATE=1 -std=gnu99
 #     -fno-common -fno-builtin-printf -nostartfiles -lgcc
 
+# clean: remove the build outputs (logs in log/ are kept)
 clean:
 	@for t in $(T); do	\
 		rm -f $$t $$t.objdump* $$t.memfile;	\
